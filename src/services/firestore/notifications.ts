@@ -4,6 +4,7 @@ import {
   getDocs,
   setDoc,
   updateDoc,
+  deleteDoc,
   onSnapshot,
   Unsubscribe,
   serverTimestamp,
@@ -144,5 +145,30 @@ export async function markAllNotificationsAsRead(
     await Promise.all(updates);
   } catch (err) {
     console.warn('[markAllNotificationsAsRead] Notice:', err);
+  }
+}
+
+export async function deleteNotification(
+  notificationId: string
+): Promise<void> {
+  const path = `${COLLECTION}/${notificationId}`;
+  try {
+    const docRef = doc(db, COLLECTION, notificationId);
+    await deleteDoc(docRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function clearAllNotifications(
+  userId: string
+): Promise<void> {
+  try {
+    const q1 = query(collection(db, COLLECTION), where('recipientUserId', '==', userId));
+    const snap1 = await getDocs(q1);
+    const deletes = snap1.docs.map(d => deleteDoc(d.ref));
+    await Promise.all(deletes);
+  } catch (err) {
+    console.warn('[clearAllNotifications] Notice:', err);
   }
 }

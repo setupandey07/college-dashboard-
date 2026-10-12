@@ -167,40 +167,70 @@ ${perf.trend === 'Improving' ? '📈 Upward momentum across recent assessments.'
 /**
  * 4. Formatter for Faculty Student Risk Summary
  */
-export function formatFacultyRiskResponse(risk: FacultyRiskSummaryResult): string {
+export function formatFacultyRiskResponse(
+  risk: FacultyRiskSummaryResult,
+  isAttendanceOnly: boolean = false
+): string {
   if (!risk.hasData || risk.totalStudents === 0) {
-    return `### Class Attendance & Academic Standing
-No students are currently enrolled in your assigned classrooms or subjects.`;
+    return `### Mentee Cohort Standing
+No mentees are currently assigned to your direct faculty mentorship cohort. Please consult your Head of Department for mentee allocations.`;
+  }
+
+  if (isAttendanceOnly) {
+    const attendanceRiskCases = risk.highRiskStudents.filter(s => s.reasons.some(r => r.includes('Attendance')));
+    if (attendanceRiskCases.length === 0) {
+      return `### Mentees Attendance Standing
+- **Total Mentees Evaluated**: ${risk.totalStudents} students
+- **Mentees Below 75% Threshold**: **0 students** (🟢 All Clear)
+
+### Status:
+All of your assigned mentees are currently maintaining attendance at or above the statutory 75% threshold!`;
+    }
+
+    const rows = attendanceRiskCases.map(s =>
+      `- **${s.name}** (${s.usn}): **${s.attendancePct}% attendance** (Needs immediate attendance recovery)`
+    ).join('\n');
+
+    return `### Mentees with Attendance Below 75%
+- **Total Mentees Assigned**: ${risk.totalStudents} students
+- **Mentees with Shortage Warning**: **${attendanceRiskCases.length} students**
+
+### Critical Cases:
+${rows}
+
+### Recommended Follow-up:
+1. Schedule a one-on-one check-in with these students to identify root causes for absence.
+2. Log an official counseling note in the Mentee Detail view.`;
   }
 
   if (risk.atRiskCount === 0) {
-    return `### Class Attendance & Academic Standing
-- **Total Students in Scope**: ${risk.totalStudents}
-- **At-Risk Count**: **0 students**
+    return `### Mentee Academic & Attendance Standing
+- **Total Mentees in Scope**: ${risk.totalStudents} students
+- **Students Requiring Attention**: **0 students**
 
 ### Summary
-All assigned students are currently maintaining healthy attendance ($\\ge 75\\%$) and passing assessment marks!`;
+All assigned mentees are currently maintaining healthy attendance ($\\ge 75\\%$) and passing CIA assessment marks!`;
   }
 
-  const studentRows = risk.highRiskStudents.slice(0, 6).map(s =>
+  const studentRows = risk.highRiskStudents.slice(0, 8).map(s =>
     `- **${s.name}** (${s.usn})
-  - Attendance: **${s.attendancePct}%** | Marks Avg: **${s.marksAvg}%**
+  - Attendance: **${s.attendancePct > 0 ? `${s.attendancePct}%` : 'Not recorded yet'}** | CIA Average: **${s.marksAvg > 0 ? `${s.marksAvg}%` : 'Pending'}**
   - Triggers: ${s.reasons.join(', ')}`
   ).join('\n');
 
-  return `### Class Attendance & Academic Standing
-- **Total Students in Scope**: ${risk.totalStudents}
-- **Students Requiring Attention**: **${risk.atRiskCount}**
+  return `### Assigned Students Requiring Academic Support
+- **Total Mentees in Scope**: ${risk.totalStudents} students
+- **Students Flagged for Support**: **${risk.atRiskCount}**
 - **Attendance Deficit Cases**: ${risk.attendanceRiskCount}
-- **Academic Score Deficit Cases**: ${risk.academicRiskCount}
+- **Academic / CIA Deficit Cases**: ${risk.academicRiskCount}
 
 ### Students Needing Immediate Attention
 ${studentRows}
-${risk.highRiskStudents.length > 6 ? `*(...and ${risk.highRiskStudents.length - 6} more students)*\n` : ''}
-### Recommended Intervention
-1. **Parental / Advisory Dispatch**: Issue shortage warnings for students below 75% attendance.
-2. **Remedial Tutorials**: Schedule 2 problem-solving sessions for lagging topics.
-3. **Internal Review**: Confirm whether medical/OD slips are pending approval in the portal.`;
+${risk.highRiskStudents.length > 8 ? `*(...and ${risk.highRiskStudents.length - 8} more students)*\n` : ''}
+### Recommended Interventions
+1. **Mentorship Counseling**: Conduct one-on-one session and log discussion note with action plan.
+2. **Subject Reinforcement**: Connect student with course teacher for difficult topics.
+3. **Parent / Advisory Notice**: Send attendance deficiency notice if below statutory limit.`;
 }
 
 /**

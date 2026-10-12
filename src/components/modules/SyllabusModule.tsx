@@ -140,9 +140,13 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
     if (currentRole === 'student' || actualRole === 'student') {
       const stuDeptCode = (currentUser?.departmentCode || '').toUpperCase().trim();
       const stuDeptName = (currentUser?.department || '').toLowerCase().trim();
+      // Block students with unassigned department from viewing other departments' courses
+      if (!stuDeptCode && !stuDeptName) return [];
+
+      const stuSem = currentUser?.semester ? Number(currentUser.semester) : undefined;
       const stuYear = currentUser?.currentAcademicYear
         ? Number(currentUser.currentAcademicYear.charAt(0))
-        : (currentUser?.semester ? Math.ceil(currentUser.semester / 2) : undefined);
+        : (stuSem ? Math.ceil(stuSem / 2) : undefined);
       const stuSec = (currentUser?.section || '').replace(/^Section\s+/i, '').trim().toUpperCase();
 
       return subjects.filter(s => {
@@ -151,11 +155,16 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
         const isDeptMatch = (stuDeptCode && subDeptCode === stuDeptCode) || (stuDeptName && (subDeptName === stuDeptName || subDeptName.includes(stuDeptName)));
         if (!isDeptMatch) return false;
 
+        // Semester-level isolation takes precedence to prevent leaking future semester courses
+        if (stuSem && s.semester && s.semester !== stuSem) return false;
+
+        // Academic year check
         const subYear = s.year || (s.semester ? Math.ceil(s.semester / 2) : undefined);
         if (stuYear && subYear && subYear !== stuYear) return false;
 
+        // Section isolation: allow shared courses (ALL) or matching class section
         const subSec = (s.section || '').replace(/^Section\s+/i, '').trim().toUpperCase();
-        if (stuSec && subSec && subSec !== stuSec) return false;
+        if (stuSec && subSec && subSec !== 'ALL' && subSec !== stuSec) return false;
 
         return true;
       });
@@ -287,7 +296,7 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
     }
   }, [accessibleSubjects, filterDept, filterYear, filterSem, filterSection, searchQuery]);
 
-  const activeSubject = subjects.find(s => s.id === selectedSubjectId) || matchingSubjects[0] || null;
+  const activeSubject = ((currentRole === 'student' || actualRole === 'student') ? accessibleSubjects : subjects).find(s => s.id === selectedSubjectId) || matchingSubjects[0] || null;
 
   // Authoritative check if activeSubject is authorized for the current user
   const isSubjectAuthorized = React.useMemo(() => {
@@ -309,8 +318,11 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
       const isAssigned = facultyAssignedIds.has(activeSubject.id) || facultyAssignedIds.has(activeSubject.code) || activeSubject.facultyId === currentUser?.id;
       return isDeptMatch && isAssigned;
     }
+    if (currentRole === 'student' || actualRole === 'student') {
+      return accessibleSubjects.some(s => s.id === activeSubject.id);
+    }
     return true;
-  }, [activeSubject, isAdmin, isHod, isFaculty, isLabAssistant, currentUser, facultyAssignedIds]);
+  }, [activeSubject, isAdmin, isHod, isFaculty, isLabAssistant, currentRole, actualRole, currentUser, facultyAssignedIds, accessibleSubjects]);
 
   const canEditCoverage = (isAdmin || isHod || isFaculty || isLabAssistant) && isSubjectAuthorized;
 

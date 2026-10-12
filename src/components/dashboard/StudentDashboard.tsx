@@ -68,47 +68,66 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   const targetStudentId = isRealStudent ? currentUser.id : '';
   const targetRegId = isRealStudent ? currentUser.regId : '';
 
-  // Student specific class section
-  const studentDeptCode = isRealStudent
-    ? (currentUser.departmentCode && currentUser.departmentCode !== 'UNASSIGNED' ? currentUser.departmentCode : 'CSE')
-    : (currentUser.departmentCode && currentUser.departmentCode !== 'UNASSIGNED' ? currentUser.departmentCode : (departments[0]?.code || 'CSE'));
-  const studentDeptName = isRealStudent
-    ? (currentUser.department || 'Academic Department')
-    : (currentUser.department || departments[0]?.name || 'Computer Science and Engineering');
-  const studentSem = isRealStudent ? (currentUser.semester || 0) : (currentUser.semester || 0);
-  const studentSec = isRealStudent ? (currentUser.section || '') : (currentUser.section || '');
-  const normalizedSec = (studentSec || '').replace(/^Section\s+/i, '').trim().toUpperCase();
+  // Student specific class section strictly from trusted user profile (NO CSE or arbitrary default)
+  const studentDeptCode = currentUser.departmentCode && currentUser.departmentCode !== 'UNASSIGNED'
+    ? currentUser.departmentCode.trim().toUpperCase()
+    : '';
+  const studentDeptName = currentUser.department && currentUser.department !== 'Unassigned Department'
+    ? currentUser.department.trim()
+    : '';
+  const studentSem = Number(currentUser.semester) || 0;
+  const studentSec = (currentUser.section || '').trim();
+  const normalizedSec = studentSec.replace(/^Section\s+/i, '').trim().toUpperCase();
 
-  // Filter subjects strictly matching student's department, year/semester, and section
+  // Filter subjects strictly matching student's saved department, enrolled semester, and section
   const myClassSubjects = subjects.filter(s => {
-    const sDept = (s.departmentCode || s.department || '').trim().toLowerCase();
+    if (!studentDeptCode) return false;
+
+    const subDeptCode = (s.departmentCode || '').toUpperCase().trim();
+    const subDeptName = (s.department || '').toLowerCase().trim();
     const deptMatch =
-      sDept === studentDeptCode.toLowerCase() ||
-      sDept === studentDeptName.toLowerCase() ||
-      (studentDeptCode && (s.departmentCode || '').toUpperCase() === studentDeptCode.toUpperCase());
+      subDeptCode === studentDeptCode ||
+      (studentDeptName && (subDeptName === studentDeptName.toLowerCase() || subDeptName.includes(studentDeptCode.toLowerCase())));
     if (!deptMatch) return false;
 
-    const sYear = s.year || (s.semester ? Math.ceil(s.semester / 2) : 0);
-    const stuYear = studentSem > 0 ? Math.ceil(studentSem / 2) : 0;
-    const yearMatch = stuYear === 0 || sYear === 0 || sYear === stuYear || s.semester === studentSem;
-    if (!yearMatch) return false;
+    // Strict Semester Matching: Student in Semester 3 must ONLY see Semester 3 subjects
+    if (studentSem > 0 && s.semester) {
+      if (s.semester !== studentSem) return false;
+    } else if (studentSem > 0 && !s.semester) {
+      const sYear = s.year || 0;
+      const stuYear = Math.ceil(studentSem / 2);
+      if (sYear > 0 && sYear !== stuYear) return false;
+    }
 
+    // Strict Section Matching: Subject assigned to Section A must NOT leak to Section B
     const sSecNorm = (s.section || '').replace(/^Section\s+/i, '').trim().toUpperCase();
-    const secMatch = !normalizedSec || sSecNorm === normalizedSec;
-    return secMatch;
+    if (normalizedSec && sSecNorm && sSecNorm !== 'ALL' && sSecNorm !== normalizedSec) {
+      return false;
+    }
+
+    return true;
   });
 
-  // Filter section details
-  const mySection = sections.find(
-    s =>
-      (s.departmentCode?.toLowerCase() === studentDeptCode.toLowerCase() ||
-        s.departmentName?.toLowerCase() === studentDeptName.toLowerCase()) &&
-      (!s.semester || studentSem === 0 || s.semester === studentSem) &&
-      (!studentSec ||
-        s.sectionName.toLowerCase() === studentSec.toLowerCase() ||
-        s.sectionName.toLowerCase() === `section ${studentSec.toLowerCase()}` ||
-        s.sectionName.replace(/^Section\s+/i, '').toLowerCase() === normalizedSec.toLowerCase())
-  );
+  // Filter section details strictly for student's department, year/semester, and section
+  const mySection = sections.find(s => {
+    if (!studentDeptCode) return false;
+    const secDeptCode = (s.departmentCode || '').toUpperCase().trim();
+    const secDeptName = (s.departmentName || '').toLowerCase().trim();
+    const deptMatch =
+      secDeptCode === studentDeptCode ||
+      (studentDeptName && secDeptName === studentDeptName.toLowerCase());
+    if (!deptMatch) return false;
+
+    const stuYear = studentSem > 0 ? Math.ceil(studentSem / 2) : 0;
+    if (stuYear > 0 && s.yearNumber !== stuYear) return false;
+
+    if (normalizedSec) {
+      const classSecNorm = (s.sectionName || '').replace(/^Section\s+/i, '').trim().toUpperCase();
+      if (classSecNorm !== normalizedSec) return false;
+    }
+
+    return s.status !== 'inactive';
+  });
 
   // Assessment marks for target student: Strictly isolated to authenticated student (0 for Admin)
   const myMarks = isRealStudent
@@ -154,26 +173,37 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
     ? queries.filter(q => q.studentId === targetStudentId || q.usn === targetRegId)
     : [];
 
-  // Filter announcements for student
-  const myNotices = announcements.filter(
-    a =>
-      a.targetAudience === 'all' ||
-      a.targetAudience === 'students' ||
-      (a.department && a.department.toLowerCase() === studentDeptCode.toLowerCase())
-  );
+  // Filter announcements for student: Circulars must match student audience AND department
+  const myNotices = announcements.filter(a => {
+    const isAudienceMatch = a.targetAudience === 'all' || a.targetAudience === 'students';
+    if (!isAudienceMatch) return false;
+
+    // Cross-department check: If circular is targeted to a specific department, student must belong to it
+    if (a.department && a.department !== 'All' && a.department !== 'All Departments' && a.department.toLowerCase() !== 'all') {
+      if (!studentDeptCode) return false;
+      const circularDept = a.department.trim().toLowerCase();
+      const stuCode = studentDeptCode.toLowerCase();
+      const stuName = studentDeptName.toLowerCase();
+      const deptMatch = circularDept === stuCode || circularDept === stuName;
+      if (!deptMatch) return false;
+    }
+
+    return true;
+  });
 
   // Canonical Database Timetable Integration: Synchronize strictly with Firestore timetables
   const dayNames: TimetableDay[] = ['Monday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Monday'];
   const todayDayIndex = new Date().getDay();
   const currentWeekDay: TimetableDay = dayNames[todayDayIndex] || 'Monday';
 
-  // Find timetable belonging to the student's section
-  const studentTimetable = timetables.find(t =>
-    (mySection && (t.sectionId === mySection.id || t.id === mySection.id)) ||
-    (t.departmentCode?.toLowerCase() === studentDeptCode.toLowerCase() &&
-     (t.sectionName?.toLowerCase() === normalizedSec.toLowerCase() ||
-      t.sectionName?.toLowerCase() === studentSec.toLowerCase()))
-  );
+  // Find timetable belonging strictly to the student's authorized section
+  const studentTimetable = (studentDeptCode && normalizedSec)
+    ? timetables.find(t =>
+        (mySection && (t.sectionId === mySection.id || t.id === mySection.id)) ||
+        ((t.departmentCode || '').toUpperCase().trim() === studentDeptCode &&
+         (t.sectionName || '').replace(/^Section\s+/i, '').trim().toUpperCase() === normalizedSec)
+      )
+    : undefined;
 
   const todayStudentSlots: {
     slotId: string;
@@ -240,7 +270,9 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           </div>
           <div className="flex items-center gap-2 mt-2 flex-wrap">
             <span className="text-xs font-bold text-[#1B8B67] bg-[#E0F3E8] px-2.5 py-0.5 rounded-full border border-[#C6E4D2]">
-              {studentDeptCode} {studentSem > 0 ? `• Sem ${studentSem}` : ''} {studentSec ? `• Sec ${studentSec}` : ''}
+              {studentDeptCode
+                ? `${studentDeptCode} ${studentSem > 0 ? `• Sem ${studentSem}` : ''} ${studentSec ? `• Sec ${studentSec}` : ''}`
+                : 'Academic Placement Unassigned'}
             </span>
             <span className="text-xs text-[#527568] font-medium">•</span>
             <span className="text-xs text-[#527568] font-medium">

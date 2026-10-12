@@ -21,18 +21,13 @@ export function canUserAccessQuery(
 ): boolean {
   if (!q || !user || !role) return false;
 
-  // 1. Admin superuser institutional governance & audit
-  if (role === 'admin') {
-    return true;
-  }
-
-  const userId = user.id;
+  const userId = (user.id || '').trim();
   const userEmail = (user.email || '').trim().toLowerCase();
   const userDeptCode = (user.departmentCode || '').trim().toUpperCase();
   const userDeptName = (user.department || '').trim().toLowerCase();
   const userRegId = (user.regId || '').trim().toUpperCase();
 
-  // 2. Creator / Sender check: The person who raised the query ALWAYS sees it
+  // 1. SENDER CHECK: The user who created / sent the inquiry ALWAYS sees it
   const isSender = Boolean(
     (q.createdByUserId && q.createdByUserId === userId) ||
     (q.createdBy && q.createdBy === userId) ||
@@ -45,27 +40,27 @@ export function canUserAccessQuery(
     return true;
   }
 
-  // CRITICAL PRIVACY RULE: If user is a student and NOT the sender, they can NEVER see it!
-  // "Student C cannot see it. Other students cannot see it."
-  if (role === 'student') {
-    // If Admin is previewing Student role and hasn't created a query yet, allow preview of demo tickets
-    if (user.role === 'admin' && q.id.startsWith('q-demo')) {
-      return true;
-    }
-    return false;
-  }
+  // 2. RECIPIENT CHECK: Direct individual recipient
+  const targetRecipientId = (q.recipientUserId || q.recipientId || '').trim();
+  const targetRecipientEmail = (q.recipientEmail || '').trim().toLowerCase();
 
-  // 3. Direct Individual Recipient check: Target recipient always sees it
-  const targetRecipientId = q.recipientUserId || q.recipientId;
+  // If directly addressed to this user ID or email
   const isDirectRecipient = Boolean(
-    targetRecipientId && targetRecipientId === userId
+    (targetRecipientId && targetRecipientId === userId) ||
+    (targetRecipientEmail && userEmail && targetRecipientEmail === userEmail)
   );
 
   if (isDirectRecipient) {
     return true;
   }
 
-  // Resolve target query department
+  // STRICT PRIVACY RULE: If the query was addressed to a specific individual recipient (and current user is not that recipient),
+  // absolutely NO ONE else (no other faculty, student, HOD, or admin) may view it!
+  if (targetRecipientId && targetRecipientId !== userId) {
+    return false;
+  }
+
+  // 3. TARGETED ROLE RECIPIENT CHECK (when addressed to an institutional desk/role rather than a specific UID):
   const qTargetDept = (q.departmentId || q.recipientDepartment || q.department || '').trim().toUpperCase();
   const isMatchingDept = Boolean(
     userDeptCode &&
@@ -73,59 +68,27 @@ export function canUserAccessQuery(
     (qTargetDept === userDeptCode || (userDeptName && qTargetDept.toLowerCase() === userDeptName))
   );
 
-  // If the query was explicitly addressed to another individual recipient, NO OTHER FACULTY can see it!
-  // "Student A sends query to Faculty B -> Faculty C cannot see it. Other faculty cannot see it."
-  if (targetRecipientId && targetRecipientId !== userId) {
-    // Only HOD has departmental oversight over queries in their own department
-    if (role === 'hod') {
-      if (user.role === 'admin' && (!userDeptCode || userDeptCode === 'UNASSIGNED')) {
-        return true;
-      }
-      return isMatchingDept;
-    }
-    return false;
+  // Addressed to Department HOD: Only the active HOD of that matching department can access
+  if (q.recipientRole === 'hod' && role === 'hod' && isMatchingDept) {
+    return true;
   }
 
-  // 4. HOD Recipient check
-  // EEE HOD sees HOD/escalation queries of EEE; CSE HOD cannot see EEE queries.
-  if (role === 'hod') {
-    if (user.role === 'admin' && (!userDeptCode || userDeptCode === 'UNASSIGNED')) {
-      return true;
-    }
-    return isMatchingDept;
+  // Addressed to Office of Academic Dean / Administration: Only Admin can access
+  if (q.recipientRole === 'admin' && (role === 'admin' || user.role === 'admin')) {
+    return true;
   }
 
-  // 5. Faculty Recipient check
-  // Faculty only sees queries where they are the recipient or assigned
-  if (role === 'faculty') {
-    if (isDirectRecipient) return true;
-    if (q.assignedTo && user.name && q.assignedTo.toLowerCase().includes(user.name.toLowerCase())) {
-      return true;
-    }
-    // Course Faculty check: if query relates to a subject this faculty is assigned to
-    if (q.subjectId && (user.assignedSubjectIds?.includes(q.subjectId) || user.assignedSubjectId === q.subjectId)) {
-      return true;
-    }
-    // General department faculty inquiries (not addressed to a specific faculty member)
-    if (!targetRecipientId && (isMatchingDept || (user.role === 'admin' && !userDeptCode)) && (q.recipientRole === 'faculty' || q.recipientType === 'faculty')) {
-      return true;
-    }
-    if (user.role === 'admin' && (!targetRecipientId || targetRecipientId === userId)) {
-      return true;
-    }
-    return false;
+  // Addressed to Laboratory In-Charge: Only Lab Assistant of matching department can access
+  if (q.recipientRole === 'lab_assistant' && role === 'lab_assistant' && isMatchingDept) {
+    return true;
   }
 
-  // 6. Lab Assistant Recipient check
-  if (role === 'lab_assistant') {
-    if (isDirectRecipient) return true;
-    if (user.role === 'admin') return true;
-    if (q.recipientRole === 'lab_assistant' || q.recipientType === 'lab_assistant' || q.category === 'lab') {
-      return isMatchingDept || !qTargetDept;
-    }
-    return false;
+  // If query was assigned specifically by name to this user
+  if (q.assignedTo && user.name && q.assignedTo.trim().toLowerCase() === user.name.trim().toLowerCase()) {
+    return true;
   }
 
+  // All other users (other students, other faculty, unrelated staff) are strictly forbidden
   return false;
 }
 

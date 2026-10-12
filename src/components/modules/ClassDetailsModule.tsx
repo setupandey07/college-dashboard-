@@ -52,7 +52,7 @@ export const ClassDetailsModule: React.FC<ClassDetailsModuleProps> = ({
   onBack,
   onOpenSyllabusForSubject
 }) => {
-  const { currentRole } = useAuth();
+  const { currentRole, currentUser } = useAuth();
   const {
     subjects,
     users,
@@ -70,7 +70,28 @@ export const ClassDetailsModule: React.FC<ClassDetailsModuleProps> = ({
 
   const isAdmin = currentRole === 'admin';
   const isHod = currentRole === 'hod';
+  const isStudent = currentRole === 'student';
   const canEdit = isAdmin || isHod;
+
+  // Strict Class Membership & Authorization Verification (Requirement 4 & 5)
+  const isAuthorizedForClass = React.useMemo(() => {
+    if (!isStudent) return true;
+    const stuDeptCode = (currentUser?.departmentCode || '').toUpperCase().trim();
+    const secDeptCode = (section.departmentCode || department.code || '').toUpperCase().trim();
+    if (!stuDeptCode || stuDeptCode !== secDeptCode) return false;
+
+    const stuSem = Number(currentUser?.semester) || 0;
+    const stuYear = currentUser?.currentAcademicYear
+      ? Number(currentUser.currentAcademicYear.charAt(0))
+      : (stuSem > 0 ? Math.ceil(stuSem / 2) : 0);
+    if (stuYear > 0 && section.yearNumber && stuYear !== section.yearNumber) return false;
+
+    const stuSec = (currentUser?.section || '').replace(/^Section\s+/i, '').trim().toUpperCase();
+    const secNorm = (section.sectionName || '').replace(/^Section\s+/i, '').trim().toUpperCase();
+    if (stuSec && secNorm && stuSec !== secNorm) return false;
+
+    return true;
+  }, [isStudent, currentUser, section, department]);
 
   // Active Tab: 'timetable' | 'subjects' | 'students' | 'attendance' | 'notices'
   const [activeTab, setActiveTab] = useState<'timetable' | 'subjects' | 'students' | 'attendance' | 'notices'>('timetable');
@@ -424,6 +445,45 @@ export const ClassDetailsModule: React.FC<ClassDetailsModuleProps> = ({
       setIsSubmitting(false);
     }
   };
+
+  // Block unauthorized classroom tampering for students (Requirement 3, 4, 5)
+  if (!isAuthorizedForClass) {
+    return (
+      <div className="space-y-4 animate-in fade-in duration-200">
+        <button
+          onClick={onBack}
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 hover:text-indigo-800 transition-colors cursor-pointer"
+        >
+          <ChevronLeft className="w-4 h-4" />
+          Return to My Classrooms
+        </button>
+        <div className="p-8 bg-white border border-rose-200 rounded-xl shadow-xs text-center max-w-xl mx-auto space-y-4">
+          <div className="w-14 h-14 bg-rose-50 border border-rose-200 rounded-full flex items-center justify-center mx-auto text-rose-600">
+            <ShieldCheck className="w-7 h-7" />
+          </div>
+          <div>
+            <h3 className="text-base font-bold text-slate-900">Classroom Access Restricted</h3>
+            <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
+              You are not enrolled in <strong>{section.academicYear} - {section.sectionName} ({department.code})</strong>.
+              Under institution security guidelines, student access is strictly limited to your registered branch, academic semester, and class section.
+            </p>
+          </div>
+          <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-left text-xs text-slate-600 space-y-1">
+            <p><span className="font-semibold text-slate-700">Your Enrolled Department:</span> {currentUser?.department || currentUser?.departmentCode || 'Unassigned'}</p>
+            <p><span className="font-semibold text-slate-700">Your Enrolled Section:</span> {currentUser?.section || 'Unassigned'}</p>
+            <p><span className="font-semibold text-slate-700">Target Classroom:</span> {department.code} - {section.academicYear} ({section.sectionName})</p>
+          </div>
+          <button
+            onClick={onBack}
+            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg shadow-2xs transition-colors cursor-pointer inline-flex items-center gap-1.5"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+            Back to Dashboard
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5 animate-in fade-in duration-200">

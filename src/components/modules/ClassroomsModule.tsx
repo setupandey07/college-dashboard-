@@ -74,13 +74,22 @@ export const ClassroomsModule: React.FC<ClassroomsModuleProps> = ({ onNavigateTo
 
   // Authoritative Filtered Classrooms strictly bounded by Role
   const accessibleClassrooms = useMemo(() => {
-    // 1. STUDENT: Strictly ONLY their own classroom
+    // 1. STUDENT: Strictly ONLY their own authorized classroom based on saved profile details
     if (isStudent) {
-      const stuDeptCode = userDeptCode;
+      const stuDeptCode = (currentUser?.departmentCode && currentUser.departmentCode !== 'UNASSIGNED')
+        ? currentUser.departmentCode.toUpperCase().trim()
+        : '';
+      const stuSem = Number(currentUser?.semester) || 0;
       const stuYear = currentUser?.currentAcademicYear
         ? Number(currentUser.currentAcademicYear.charAt(0))
-        : (currentUser?.semester ? Math.ceil(currentUser.semester / 2) : 1);
-      const stuSecNorm = normalizeSec(currentUser?.section);
+        : (stuSem > 0 ? Math.ceil(stuSem / 2) : 0);
+      const stuSec = (currentUser?.section || '').trim();
+      const stuSecNorm = normalizeSec(stuSec);
+
+      // If student has no saved department, year, or section, they have no authorized classroom
+      if (!stuDeptCode || stuYear === 0 || !stuSecNorm) {
+        return [];
+      }
 
       const matched = sections.filter(sec => {
         const secDeptCode = (sec.departmentCode || '').toUpperCase().trim();
@@ -94,25 +103,23 @@ export const ClassroomsModule: React.FC<ClassroomsModuleProps> = ({ onNavigateTo
       // If registered section exists in database, return it
       if (matched.length > 0) return matched;
 
-      // Virtual canonical placeholder if admin has not yet seeded section document
-      if (stuDeptCode || userDeptName) {
-        const virtualDept = departments.find(d => d.code === stuDeptCode || d.name.toLowerCase() === userDeptName);
-        const deptCode = virtualDept ? virtualDept.code : (stuDeptCode || 'DEPT');
-        const virtualSec: AcademicSection = {
-          id: `sec-${deptCode.toLowerCase()}-${stuYear}yr-${(stuSecNorm || 'A').toLowerCase()}`,
-          departmentId: virtualDept?.id || `dept-${deptCode.toLowerCase()}`,
-          departmentCode: deptCode,
-          departmentName: virtualDept?.name || currentUser?.department,
-          academicYear: `${stuYear}${stuYear === 1 ? 'st' : stuYear === 2 ? 'nd' : stuYear === 3 ? 'rd' : 'th'} Year`,
-          yearNumber: stuYear,
-          sectionName: currentUser?.section ? (currentUser.section.startsWith('Section') ? currentUser.section : `Section ${currentUser.section}`) : 'Section A',
-          roomNumber: 'Designated Lecture Hall',
-          capacity: 60,
-          status: 'active'
-        };
-        return [virtualSec];
-      }
-      return [];
+      // Virtual canonical placeholder ONLY if student has explicit saved department, year, and section
+      const virtualDept = departments.find(d => d.code === stuDeptCode || d.name.toLowerCase() === userDeptName);
+      const deptCode = virtualDept ? virtualDept.code : stuDeptCode;
+      const formattedSecName = stuSec.startsWith('Section') ? stuSec : `Section ${stuSec}`;
+      const virtualSec: AcademicSection = {
+        id: `sec-${deptCode.toLowerCase()}-${stuYear}yr-${stuSecNorm.toLowerCase()}`,
+        departmentId: virtualDept?.id || `dept-${deptCode.toLowerCase()}`,
+        departmentCode: deptCode,
+        departmentName: virtualDept?.name || currentUser?.department || `${deptCode} Department`,
+        academicYear: `${stuYear}${stuYear === 1 ? 'st' : stuYear === 2 ? 'nd' : stuYear === 3 ? 'rd' : 'th'} Year`,
+        yearNumber: stuYear,
+        sectionName: formattedSecName,
+        roomNumber: 'Designated Lecture Hall',
+        capacity: 60,
+        status: 'active'
+      };
+      return [virtualSec];
     }
 
     // 2. FACULTY: Strictly ONLY classrooms where they are assigned to teach or class teacher

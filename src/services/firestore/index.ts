@@ -15,4 +15,5 @@ export * from './notifications';
 export * from './timetables';
 export * from './batches';
 export * from './notes';
+export * from './mentorNotes';
 export * from './seed';

@@ -48,6 +48,77 @@ export interface UserProfile {
   hasCompletedSubjectOnboarding?: boolean;
   assignedYear?: string | number;
   assignedSection?: string;
+
+  // Mentorship Fields
+  mentorId?: string; // UID of assigned faculty mentor (for students)
+  mentorName?: string; // Name of assigned faculty mentor
+  mentorEmail?: string;
+  mentorDepartment?: string;
+  mentorAssignedAt?: string;
+  mentorshipProfile?: StudentMentorshipProfile;
+}
+
+export interface StudentMentorshipProfile {
+  studentId: string;
+  updatedAt: string;
+  completedAt?: string;
+  isOnboardingComplete: boolean;
+
+  // A. Academic Background
+  tenthBoard?: string;
+  tenthPassingYear?: number | string;
+  tenthPercentage?: number | string;
+  tenthSchoolName?: string;
+  twelfthOrDiplomaType?: '12th' | 'diploma';
+  twelfthBoard?: string;
+  twelfthPassingYear?: number | string;
+  twelfthStream?: string;
+  twelfthPercentage?: number | string;
+  diplomaBranch?: string;
+
+  // Current Academic Details (prefilled from profile)
+  course?: string;
+  department?: string;
+  departmentCode?: string;
+  semester?: number;
+  section?: string;
+  currentYear?: number | string;
+
+  // B. Goals and Interests
+  shortTermGoals?: string;
+  longTermGoals?: string;
+  preferredCareerPath?: string;
+  skillsToDevelop?: string[];
+  subjectsOfInterest?: string[];
+  academicChallenges?: string;
+
+  // C. Personal Well-being and Support (Optional)
+  academicPressureLevel?: 'low' | 'moderate' | 'high';
+  studyHabits?: string;
+  learningDifficulties?: string;
+  supportRequirements?: string;
+  motivationLevel?: 'high' | 'moderate' | 'low';
+}
+
+export type MentorFollowUpStatus = 'follow_up_needed' | 'contacted' | 'monitoring' | 'resolved';
+
+export interface MentorNote {
+  id: string;
+  mentorId: string;
+  mentorName: string;
+  mentorEmail?: string;
+  studentId: string;
+  studentName: string;
+  studentRegId: string;
+  studentEmail?: string;
+  departmentId?: string;
+  departmentCode: string;
+  note: string;
+  concernType: 'attendance' | 'academic' | 'personal' | 'career' | 'general';
+  status: MentorFollowUpStatus;
+  actionPlan?: string;
+  createdAt: string;
+  updatedAt?: any;
 }
 
 export interface DepartmentInfo {
@@ -278,6 +349,7 @@ export interface AcademicQuery {
 
   // Canonical Recipient Information
   recipientUserId?: string; // Exact target recipient Firebase UID (Faculty, HOD, Admin)
+  recipientEmail?: string; // Exact target recipient Email
   recipientRole?: UserRole;
   recipientName?: string;
   recipientType?: 'hod' | 'faculty' | 'lab_assistant' | 'admin' | 'specific_user';
@@ -346,6 +418,7 @@ export interface Announcement {
   department?: string;
   authorName: string;
   authorRole: string;
+  authorId?: string;
   date: string;
   isPinned: boolean;
   attachmentName?: string;

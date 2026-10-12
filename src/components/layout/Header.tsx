@@ -12,15 +12,20 @@ import {
   Check,
   LogOut,
   RotateCcw,
-  Eye
+  Eye,
+  X,
+  Trash2,
+  ArrowRight
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useAcademicData } from '../../context/AcademicDataContext';
 import { UserRole } from '../../types';
 import { filterQueriesForUser } from '../../lib/queryPrivacy';
+import { NavTab } from './Sidebar';
 
 interface HeaderProps {
   currentTab: string;
+  onSelectTab?: (tab: NavTab) => void;
   onOpenAiAssistant?: () => void;
   onNavigateToProfile: () => void;
   onOpenMobileMenu: () => void;
@@ -28,12 +33,22 @@ interface HeaderProps {
 
 export const Header: React.FC<HeaderProps> = ({
   currentTab,
+  onSelectTab,
   onOpenAiAssistant,
   onNavigateToProfile,
   onOpenMobileMenu
 }) => {
   const { currentUser, currentRole, setRole, returnToAdmin, logout, isDevRoleSwitcherActive, isSimulatingRole } = useAuth();
-  const { announcements, queries, notifications, unreadNotificationCount, markNotificationRead, markAllNotificationsRead } = useAcademicData();
+  const {
+    announcements,
+    queries,
+    notifications,
+    unreadNotificationCount,
+    markNotificationRead,
+    markAllNotificationsRead,
+    deleteNotification,
+    clearAllNotifications
+  } = useAcademicData();
   const [showNotifications, setShowNotifications] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [showRoleMenu, setShowRoleMenu] = useState(false);
@@ -271,19 +286,30 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* Private Notifications Dropdown */}
           <div className="relative" ref={notifMenuRef}>
-            <button
-              onClick={() => setShowNotifications(!showNotifications)}
-              className="relative p-2.5 text-[#4D6D61] hover:text-[#14382C] hover:bg-[#F4F8F6] rounded-xl transition-colors border border-transparent hover:border-[#D9E6DE] cursor-pointer"
-              aria-label="Private Notifications"
-              title="Personal Notifications & Alerts"
-            >
-              <Bell className="w-4 h-4 text-[#4D6D61]" />
-              {unreadNotificationCount > 0 && (
-                <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 bg-[#EF4444] text-white rounded-full text-[9px] font-bold flex items-center justify-center shadow-xs">
-                  {unreadNotificationCount > 9 ? '9+' : unreadNotificationCount}
-                </span>
-              )}
-            </button>
+            {(() => {
+              const hasUrgentAlert = notifications.some(n => !n.isRead && n.type === 'alert');
+              return (
+                <button
+                  onClick={() => setShowNotifications(!showNotifications)}
+                  className={`relative p-2.5 rounded-xl transition-all border cursor-pointer ${
+                    hasUrgentAlert
+                      ? 'bg-red-50 text-red-600 border-red-300 ring-2 ring-red-400/40 animate-pulse'
+                      : 'text-[#4D6D61] hover:text-[#14382C] hover:bg-[#F4F8F6] border-transparent hover:border-[#D9E6DE]'
+                  }`}
+                  aria-label="Private Notifications"
+                  title={hasUrgentAlert ? 'Urgent Alert Received!' : 'Personal Notifications & Alerts'}
+                >
+                  <Bell className="w-4 h-4" />
+                  {unreadNotificationCount > 0 && (
+                    <span className={`absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 text-white rounded-full text-[9px] font-bold flex items-center justify-center shadow-xs ${
+                      hasUrgentAlert ? 'bg-red-600 animate-bounce' : 'bg-[#EF4444]'
+                    }`}>
+                      {unreadNotificationCount > 9 ? '9+' : unreadNotificationCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })()}
 
             {showNotifications && (
               <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white border border-[#D9E6DE] rounded-2xl shadow-xl py-2 z-50 animate-in fade-in duration-100">
@@ -298,14 +324,24 @@ export const Header: React.FC<HeaderProps> = ({
                       </span>
                     )}
                   </div>
-                  {unreadNotificationCount > 0 && (
-                    <button
-                      onClick={() => markAllNotificationsRead()}
-                      className="text-[10px] font-bold text-[#166E52] hover:underline cursor-pointer"
-                    >
-                      Mark all read
-                    </button>
-                  )}
+                  <div className="flex items-center gap-2">
+                    {unreadNotificationCount > 0 && (
+                      <button
+                        onClick={() => markAllNotificationsRead()}
+                        className="text-[10px] font-bold text-[#166E52] hover:underline cursor-pointer"
+                      >
+                        Mark all read
+                      </button>
+                    )}
+                    {notifications.length > 0 && (
+                      <button
+                        onClick={() => clearAllNotifications()}
+                        className="text-[10px] font-bold text-slate-400 hover:text-red-600 hover:underline cursor-pointer ml-1"
+                      >
+                        Clear all
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="divide-y divide-[#EAF0EC] max-h-80 overflow-y-auto custom-scrollbar">
@@ -323,10 +359,14 @@ export const Header: React.FC<HeaderProps> = ({
                       return (
                         <div
                           key={item.id}
-                          onClick={() => {
-                            if (isUnread) markNotificationRead(item.id);
+                          onClick={async () => {
+                            if (isUnread) await markNotificationRead(item.id);
+                            setShowNotifications(false);
+                            if (item.linkTab && onSelectTab) {
+                              onSelectTab(item.linkTab as NavTab);
+                            }
                           }}
-                          className={`p-3.5 transition-colors cursor-pointer ${
+                          className={`group relative p-3.5 transition-colors cursor-pointer ${
                             isUnread ? 'bg-[#F4F9F6] hover:bg-[#EAF4EE]' : 'hover:bg-[#F9FBFA]'
                           }`}
                         >
@@ -334,7 +374,7 @@ export const Header: React.FC<HeaderProps> = ({
                             <span
                               className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${
                                 item.type === 'alert' || (item.type as any) === 'error'
-                                  ? 'bg-[#EF4444]'
+                                  ? 'bg-[#EF4444] animate-pulse'
                                   : item.type === 'warning'
                                   ? 'bg-[#F59E0B]'
                                   : item.type === 'success'
@@ -344,12 +384,32 @@ export const Header: React.FC<HeaderProps> = ({
                             />
                             <div className="flex-1 min-w-0">
                               <div className="flex items-center justify-between gap-1">
-                                <p className={`text-xs truncate ${isUnread ? 'font-bold text-[#14382C]' : 'font-medium text-slate-700'}`}>
-                                  {item.title}
-                                </p>
-                                {isUnread && (
-                                  <span className="w-1.5 h-1.5 rounded-full bg-[#1B8B67] shrink-0" />
-                                )}
+                                <div className="flex items-center gap-1.5 truncate">
+                                  <p className={`text-xs truncate ${isUnread ? 'font-bold text-[#14382C]' : 'font-medium text-slate-700'}`}>
+                                    {item.title}
+                                  </p>
+                                  {item.linkTab && (
+                                    <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 border border-slate-200 shrink-0">
+                                      {item.linkTab}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {isUnread && (
+                                    <span className="w-1.5 h-1.5 rounded-full bg-[#1B8B67] shrink-0" />
+                                  )}
+                                  <button
+                                    onClick={async (e) => {
+                                      e.stopPropagation();
+                                      await deleteNotification(item.id);
+                                    }}
+                                    className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-md transition-all cursor-pointer"
+                                    title="Dismiss notification"
+                                    aria-label="Dismiss notification"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
                               </div>
                               <p className="text-[11px] text-[#4D6D61] mt-0.5 line-clamp-2">
                                 {item.message}
@@ -366,12 +426,28 @@ export const Header: React.FC<HeaderProps> = ({
                   )}
                 </div>
 
-                {recentNotifications.length > 0 && (
-                  <div className="px-4 py-2 border-t border-[#EAF0EC] bg-[#FAFCFA] flex items-center justify-between text-[11px]">
-                    <span className="text-[#6F8B7F]">Institutional Circulars:</span>
-                    <span className="font-semibold text-[#166E52]">{recentNotifications.length} active announcements</span>
-                  </div>
-                )}
+                <div className="px-4 py-2 border-t border-[#EAF0EC] bg-[#FAFCFA] flex items-center justify-between text-[11px]">
+                  <button
+                    onClick={() => {
+                      setShowNotifications(false);
+                      if (onSelectTab) onSelectTab('announcements');
+                    }}
+                    className="text-slate-600 hover:text-[#166E52] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <span>Circulars Board</span>
+                    <ArrowRight className="w-3 h-3 text-[#166E52]" />
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowNotifications(false);
+                      if (onSelectTab) onSelectTab('queries');
+                    }}
+                    className="text-slate-600 hover:text-[#166E52] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <span>Academic Queries</span>
+                    <ArrowRight className="w-3 h-3 text-[#166E52]" />
+                  </button>
+                </div>
               </div>
             )}
           </div>

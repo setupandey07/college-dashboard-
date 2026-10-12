@@ -21,6 +21,7 @@ import {
   isAttemptedStudentDomain,
   isAuthorizedDevAdminIdentity
 } from '../lib/authHelpers';
+import { validatePhoneNumber } from '../lib/phoneValidation';
 
 export type AuthState =
   | 'INITIAL_LOADING'
@@ -694,6 +695,37 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ...subsequentAllowed
       } = updatedData as any;
       allowedUpdates = subsequentAllowed;
+    }
+
+    // Backend-level validation of contact phone numbers
+    if (allowedUpdates.phone !== undefined && allowedUpdates.phone !== '') {
+      const pVal = validatePhoneNumber(allowedUpdates.phone, 'Contact phone number', true);
+      if (!pVal.isValid) {
+        throw new Error(pVal.error || 'Invalid contact phone number format.');
+      }
+      allowedUpdates.phone = pVal.normalized || allowedUpdates.phone;
+    }
+    if (allowedUpdates.guardianContact !== undefined && allowedUpdates.guardianContact !== '') {
+      const gVal = validatePhoneNumber(allowedUpdates.guardianContact, 'Parent / Guardian contact phone', true);
+      if (!gVal.isValid) {
+        throw new Error(gVal.error || 'Invalid guardian contact phone format.');
+      }
+      allowedUpdates.guardianContact = gVal.normalized || allowedUpdates.guardianContact;
+      allowedUpdates.parentPhone = gVal.normalized || allowedUpdates.guardianContact;
+    } else if (allowedUpdates.parentPhone !== undefined && allowedUpdates.parentPhone !== '') {
+      const pVal = validatePhoneNumber(allowedUpdates.parentPhone, 'Parent / Guardian contact phone', true);
+      if (!pVal.isValid) {
+        throw new Error(pVal.error || 'Invalid parent contact phone format.');
+      }
+      allowedUpdates.parentPhone = pVal.normalized || allowedUpdates.parentPhone;
+      allowedUpdates.guardianContact = pVal.normalized || allowedUpdates.parentPhone;
+    }
+    if (allowedUpdates.emergencyContact !== undefined && allowedUpdates.emergencyContact !== '') {
+      const eVal = validatePhoneNumber(allowedUpdates.emergencyContact, 'Emergency contact phone', false);
+      if (!eVal.isValid) {
+        throw new Error(eVal.error || 'Invalid emergency contact phone format.');
+      }
+      allowedUpdates.emergencyContact = eVal.normalized || allowedUpdates.emergencyContact;
     }
 
     // Auto-update designation if department and semester are set

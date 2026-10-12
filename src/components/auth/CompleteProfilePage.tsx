@@ -25,6 +25,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useAcademicData } from '../../context/AcademicDataContext';
 import { UserProfile, Subject } from '../../types';
+import { sanitizePhoneInput, validatePhoneNumber, handlePhoneKeyDown } from '../../lib/phoneValidation';
 
 export const CompleteProfilePage: React.FC = () => {
   const { currentUser, actualRole, updateCurrentUserProfile, logout } = useAuth();
@@ -87,6 +88,7 @@ export const CompleteProfilePage: React.FC = () => {
   // UI state
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
   // Dynamic department-driven subjects directly from Firestore database (Strict Department Isolation)
   const departmentSubjects = useMemo(() => {
@@ -201,86 +203,101 @@ export const CompleteProfilePage: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
+    const errors: Record<string, string> = {};
 
     // 1. Validate Academic Placement
     if (!selectedDeptCode) {
-      setErrorMessage('Please select your academic Department. Academic placement cannot be unassigned.');
-      return;
+      errors.department = 'Academic Department is required. Please choose your department.';
     }
 
     const chosenDept = availableDepts.find(d => d.code.toUpperCase() === selectedDeptCode.toUpperCase());
-    if (!chosenDept) {
-      setErrorMessage('Please choose a valid department from the available list.');
-      return;
+    if (selectedDeptCode && !chosenDept) {
+      errors.department = 'Please select a valid department from the authorized institutional list.';
     }
 
     if (isStudent) {
       if (!selectedYear) {
-        setErrorMessage('Please select your Academic Year (e.g. 1st Year, 2nd Year).');
-        return;
+        errors.year = 'Academic Year is required (e.g. 1st Year, 2nd Year).';
       }
       if (!selectedSemester || Number(selectedSemester) <= 0) {
-        setErrorMessage('Please select your current Enrolled Semester.');
-        return;
+        errors.semester = 'Enrolled Semester is required.';
       }
       if (!selectedSection) {
-        setErrorMessage('Please select your Assigned Section (e.g. Section A, Section B).');
-        return;
+        errors.section = 'Assigned Section is required (e.g. Section A, Section B).';
       }
-    } else if (isFaculty || isLabAssistant) {
-      // For faculty / lab assistant, prompt if no subjects are selected
-      if (departmentSubjects.length > 0 && selectedSubjectIds.length === 0) {
-        setErrorMessage('Please select at least one course or laboratory subject you are responsible for.');
-        return;
+      if (!admissionYear || Number(admissionYear) < 2018 || Number(admissionYear) > 2030) {
+        errors.admissionYear = 'Valid 4-digit admission year between 2018 and 2030 is required.';
       }
-    }
-
-    // 2. Validate Personal & Contact Fields
-    const cleanPhone = phone.trim();
-    if (!cleanPhone || cleanPhone.length < 8) {
-      setErrorMessage('A valid phone number is required to complete your profile.');
-      return;
-    }
-
-    if (isStudent) {
       if (!dateOfBirth) {
-        setErrorMessage('Date of birth is required for institutional student verification.');
-        return;
+        errors.dateOfBirth = 'Date of birth is required for institutional student verification.';
       }
       if (!address.trim()) {
-        setErrorMessage('Residential or campus hostel address is required.');
-        return;
+        errors.address = 'Residential or campus hostel address is required.';
       }
       if (!guardianName.trim()) {
-        setErrorMessage('Parent / Guardian full legal name is required.');
-        return;
+        errors.guardianName = 'Parent / Guardian full legal name is required.';
       }
-      if (!guardianContact.trim()) {
-        setErrorMessage('Parent / Guardian contact phone number is required.');
-        return;
+
+      // Guardian contact phone validation
+      const guardianPhoneResult = validatePhoneNumber(guardianContact, 'Parent / Guardian contact phone', true);
+      if (!guardianPhoneResult.isValid) {
+        errors.guardianContact = guardianPhoneResult.error || 'Valid guardian contact phone number is required.';
       }
     } else if (isStaff) {
       if (!qualification.trim()) {
-        setErrorMessage('Highest educational qualification is required.');
-        return;
+        errors.qualification = 'Highest educational qualification is required.';
       }
       if (!specialization.trim()) {
-        setErrorMessage('Specialization / research or practical domain is required.');
-        return;
+        errors.specialization = 'Academic specialization or research domain is required.';
       }
       if (!experience.trim()) {
-        setErrorMessage('Academic / technical experience is required.');
-        return;
+        errors.experience = 'Academic or technical experience is required.';
       }
       if (!officeRoomNumber.trim()) {
-        setErrorMessage(isLabAssistant ? 'Assigned Laboratory room or office number is required.' : 'Office / Room / Cabin number is required.');
-        return;
+        errors.officeRoomNumber = isLabAssistant
+          ? 'Assigned Laboratory room or office number is required.'
+          : 'Office / Room / Cabin number is required.';
+      }
+      if (departmentSubjects.length > 0 && selectedSubjectIds.length === 0) {
+        errors.subjects = 'Please select at least one course or laboratory subject you are responsible for.';
+      }
+
+      if (officialContact.trim()) {
+        const officialPhoneResult = validatePhoneNumber(officialContact, 'Official contact phone', false);
+        if (!officialPhoneResult.isValid) {
+          errors.officialContact = officialPhoneResult.error || 'Invalid official contact phone format.';
+        }
       }
     }
 
+    // Common: Phone validation
+    const phoneResult = validatePhoneNumber(phone, 'Contact phone number', true);
+    if (!phoneResult.isValid) {
+      errors.phone = phoneResult.error || 'A valid contact phone number is required.';
+    }
+
+    // Common: Emergency contact validation (optional but validated if provided)
+    if (emergencyContact.trim()) {
+      const emergencyResult = validatePhoneNumber(emergencyContact, 'Emergency contact phone', false);
+      if (!emergencyResult.isValid) {
+        errors.emergencyContact = emergencyResult.error || 'Invalid emergency contact phone number.';
+      }
+    }
+
+    if (Object.keys(errors).length > 0) {
+      setFieldErrors(errors);
+      setErrorMessage('Please correct the highlighted field errors below before submitting your profile.');
+      return;
+    }
+
+    setFieldErrors({});
     setIsSubmitting(true);
 
     try {
+      if (!chosenDept) {
+        throw new Error('Selected academic department is not recognized in the database.');
+      }
+
       // Resolve selected subject details
       const selectedSubjectObjs = (dbSubjects || []).filter(s => selectedSubjectIds.includes(s.id));
       const assignedNames = selectedSubjectObjs.map(s => s.name);
@@ -289,24 +306,27 @@ export const CompleteProfilePage: React.FC = () => {
       const updates: Partial<UserProfile> = {
         department: chosenDept.name,
         departmentCode: chosenDept.code,
-        phone: cleanPhone,
+        phone: phoneResult.normalized || phone.trim(),
         dateOfBirth: dateOfBirth || undefined,
         gender: gender || 'prefer_not_to_say',
         address: address.trim(),
-        emergencyContact: emergencyContact.trim(),
+        emergencyContact: emergencyContact.trim()
+          ? (validatePhoneNumber(emergencyContact, 'Emergency', false).normalized || emergencyContact.trim())
+          : '',
         isProfileComplete: true
       };
 
       if (isStudent) {
         const semNum = Number(selectedSemester);
+        const normGuardianPhone = validatePhoneNumber(guardianContact, 'Guardian Phone', true).normalized || guardianContact.trim();
         updates.semester = semNum;
         updates.section = selectedSection;
         updates.currentAcademicYear = selectedYear;
         updates.admissionYear = admissionYear ? Number(admissionYear) : new Date().getFullYear();
         updates.parentName = guardianName.trim();
         updates.guardianName = guardianName.trim();
-        updates.parentPhone = guardianContact.trim();
-        updates.guardianContact = guardianContact.trim();
+        updates.parentPhone = normGuardianPhone;
+        updates.guardianContact = normGuardianPhone;
         updates.designation = `B.Tech ${chosenDept.code} - Semester ${semNum}`;
       } else {
         updates.qualification = qualification.trim();
@@ -504,9 +524,15 @@ export const CompleteProfilePage: React.FC = () => {
                 </label>
                 <select
                   value={selectedDeptCode}
-                  onChange={e => handleDepartmentChange(e.target.value)}
-                  required
-                  className="w-full p-2.5 rounded-md border border-[#CBD5E1] bg-white text-slate-900 font-semibold focus:outline-none focus:ring-2 focus:ring-[#4F46E5]"
+                  onChange={e => {
+                    handleDepartmentChange(e.target.value);
+                    if (fieldErrors.department) setFieldErrors(prev => ({ ...prev, department: '' }));
+                  }}
+                  className={`w-full p-2.5 rounded-md border bg-white text-slate-900 font-semibold focus:outline-none focus:ring-2 ${
+                    fieldErrors.department
+                      ? 'border-red-500 focus:ring-red-500 bg-red-50/20'
+                      : 'border-[#CBD5E1] focus:ring-[#4F46E5]'
+                  }`}
                 >
                   <option value="">-- Choose Department (e.g. EEE, CSE, ECE) --</option>
                   {availableDepts.map(dept => (
@@ -515,6 +541,9 @@ export const CompleteProfilePage: React.FC = () => {
                     </option>
                   ))}
                 </select>
+                {fieldErrors.department && (
+                  <p className="text-[11px] text-red-600 mt-1 font-medium">{fieldErrors.department}</p>
+                )}
               </div>
 
               {/* Student specific cohort selection */}
@@ -526,9 +555,15 @@ export const CompleteProfilePage: React.FC = () => {
                     </label>
                     <select
                       value={selectedYear}
-                      onChange={e => handleYearChange(e.target.value)}
-                      required
-                      className="w-full p-2.5 rounded-md border border-[#CBD5E1] bg-white text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-[#4F46E5]"
+                      onChange={e => {
+                        handleYearChange(e.target.value);
+                        if (fieldErrors.year) setFieldErrors(prev => ({ ...prev, year: '' }));
+                      }}
+                      className={`w-full p-2.5 rounded-md border bg-white text-slate-900 font-medium focus:outline-none focus:ring-2 ${
+                        fieldErrors.year
+                          ? 'border-red-500 focus:ring-red-500 bg-red-50/20'
+                          : 'border-[#CBD5E1] focus:ring-[#4F46E5]'
+                      }`}
                     >
                       <option value="">-- Select Year --</option>
                       <option value="1st Year">1st Year (B.Tech)</option>
@@ -536,6 +571,9 @@ export const CompleteProfilePage: React.FC = () => {
                       <option value="3rd Year">3rd Year (B.Tech)</option>
                       <option value="4th Year">4th Year (B.Tech)</option>
                     </select>
+                    {fieldErrors.year && (
+                      <p className="text-[11px] text-red-600 mt-1 font-medium">{fieldErrors.year}</p>
+                    )}
                   </div>
 
                   <div>
@@ -544,9 +582,15 @@ export const CompleteProfilePage: React.FC = () => {
                     </label>
                     <select
                       value={selectedSemester}
-                      onChange={e => setSelectedSemester(e.target.value)}
-                      required
-                      className="w-full p-2.5 rounded-md border border-[#CBD5E1] bg-white text-slate-900 font-semibold focus:outline-none focus:ring-2 focus:ring-[#4F46E5]"
+                      onChange={e => {
+                        setSelectedSemester(e.target.value);
+                        if (fieldErrors.semester) setFieldErrors(prev => ({ ...prev, semester: '' }));
+                      }}
+                      className={`w-full p-2.5 rounded-md border bg-white text-slate-900 font-semibold focus:outline-none focus:ring-2 ${
+                        fieldErrors.semester
+                          ? 'border-red-500 focus:ring-red-500 bg-red-50/20'
+                          : 'border-[#CBD5E1] focus:ring-[#4F46E5]'
+                      }`}
                     >
                       <option value="">-- Select Semester --</option>
                       {getSemesterOptions().map(sem => (
@@ -555,6 +599,9 @@ export const CompleteProfilePage: React.FC = () => {
                         </option>
                       ))}
                     </select>
+                    {fieldErrors.semester && (
+                      <p className="text-[11px] text-red-600 mt-1 font-medium">{fieldErrors.semester}</p>
+                    )}
                   </div>
 
                   <div>
@@ -563,9 +610,15 @@ export const CompleteProfilePage: React.FC = () => {
                     </label>
                     <select
                       value={selectedSection}
-                      onChange={e => setSelectedSection(e.target.value)}
-                      required
-                      className="w-full p-2.5 rounded-md border border-[#CBD5E1] bg-white text-slate-900 font-semibold focus:outline-none focus:ring-2 focus:ring-[#4F46E5]"
+                      onChange={e => {
+                        setSelectedSection(e.target.value);
+                        if (fieldErrors.section) setFieldErrors(prev => ({ ...prev, section: '' }));
+                      }}
+                      className={`w-full p-2.5 rounded-md border bg-white text-slate-900 font-semibold focus:outline-none focus:ring-2 ${
+                        fieldErrors.section
+                          ? 'border-red-500 focus:ring-red-500 bg-red-50/20'
+                          : 'border-[#CBD5E1] focus:ring-[#4F46E5]'
+                      }`}
                     >
                       <option value="">-- Select Section --</option>
                       {availableSectionOptions.map(secName => (
@@ -574,6 +627,9 @@ export const CompleteProfilePage: React.FC = () => {
                         </option>
                       ))}
                     </select>
+                    {fieldErrors.section && (
+                      <p className="text-[11px] text-red-600 mt-1 font-medium">{fieldErrors.section}</p>
+                    )}
                   </div>
                 </div>
               )}
@@ -598,6 +654,13 @@ export const CompleteProfilePage: React.FC = () => {
                 <p className="text-[11px] text-slate-600">
                   Select the subjects you are responsible for teaching or managing. Your role permissions (syllabus editing, attendance marking, and marks entry) will be strictly confined to these assigned subjects.
                 </p>
+
+                {fieldErrors.subjects && (
+                  <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-red-600" />
+                    <span className="font-medium">{fieldErrors.subjects}</span>
+                  </div>
+                )}
 
                 {!selectedDeptCode ? (
                   <div className="p-6 rounded-lg bg-white border border-dashed border-slate-300 text-center text-slate-500 text-xs">
@@ -765,10 +828,21 @@ export const CompleteProfilePage: React.FC = () => {
                     type="tel"
                     placeholder="+91 98765 43210"
                     value={phone}
-                    onChange={e => setPhone(e.target.value)}
-                    required
-                    className="w-full p-2.5 rounded-md border border-[#E2E8F0] bg-white focus:outline-none focus:ring-2 focus:ring-[#4F46E5] text-slate-900 font-medium"
+                    onChange={e => {
+                      setPhone(sanitizePhoneInput(e.target.value));
+                      if (fieldErrors.phone) setFieldErrors(prev => ({ ...prev, phone: '' }));
+                    }}
+                    onKeyDown={handlePhoneKeyDown}
+                    maxLength={16}
+                    className={`w-full p-2.5 rounded-md border bg-white focus:outline-none focus:ring-2 text-slate-900 font-medium ${
+                      fieldErrors.phone
+                        ? 'border-red-500 focus:ring-red-500 bg-red-50/20'
+                        : 'border-[#CBD5E1] focus:ring-[#4F46E5]'
+                    }`}
                   />
+                  {fieldErrors.phone && (
+                    <p className="text-[11px] text-red-600 mt-1 font-medium">{fieldErrors.phone}</p>
+                  )}
                 </div>
 
                 <div>
@@ -778,10 +852,19 @@ export const CompleteProfilePage: React.FC = () => {
                   <input
                     type="date"
                     value={dateOfBirth}
-                    onChange={e => setDateOfBirth(e.target.value)}
-                    required={isStudent}
-                    className="w-full p-2.5 rounded-md border border-[#E2E8F0] bg-white focus:outline-none focus:ring-2 focus:ring-[#4F46E5] text-slate-900"
+                    onChange={e => {
+                      setDateOfBirth(e.target.value);
+                      if (fieldErrors.dateOfBirth) setFieldErrors(prev => ({ ...prev, dateOfBirth: '' }));
+                    }}
+                    className={`w-full p-2.5 rounded-md border bg-white focus:outline-none focus:ring-2 text-slate-900 ${
+                      fieldErrors.dateOfBirth
+                        ? 'border-red-500 focus:ring-red-500 bg-red-50/20'
+                        : 'border-[#CBD5E1] focus:ring-[#4F46E5]'
+                    }`}
                   />
+                  {fieldErrors.dateOfBirth && (
+                    <p className="text-[11px] text-red-600 mt-1 font-medium">{fieldErrors.dateOfBirth}</p>
+                  )}
                 </div>
               </div>
 
@@ -796,10 +879,19 @@ export const CompleteProfilePage: React.FC = () => {
                         type="text"
                         placeholder="e.g. Ramesh Sharma"
                         value={guardianName}
-                        onChange={e => setGuardianName(e.target.value)}
-                        required
-                        className="w-full p-2.5 rounded-md border border-[#E2E8F0] bg-white focus:outline-none focus:ring-2 focus:ring-[#4F46E5] text-slate-900"
+                        onChange={e => {
+                          setGuardianName(e.target.value);
+                          if (fieldErrors.guardianName) setFieldErrors(prev => ({ ...prev, guardianName: '' }));
+                        }}
+                        className={`w-full p-2.5 rounded-md border bg-white focus:outline-none focus:ring-2 text-slate-900 ${
+                          fieldErrors.guardianName
+                            ? 'border-red-500 focus:ring-red-500 bg-red-50/20'
+                            : 'border-[#CBD5E1] focus:ring-[#4F46E5]'
+                        }`}
                       />
+                      {fieldErrors.guardianName && (
+                        <p className="text-[11px] text-red-600 mt-1 font-medium">{fieldErrors.guardianName}</p>
+                      )}
                     </div>
 
                     <div>
@@ -810,10 +902,21 @@ export const CompleteProfilePage: React.FC = () => {
                         type="tel"
                         placeholder="+91 94455 66778"
                         value={guardianContact}
-                        onChange={e => setGuardianContact(e.target.value)}
-                        required
-                        className="w-full p-2.5 rounded-md border border-[#E2E8F0] bg-white focus:outline-none focus:ring-2 focus:ring-[#4F46E5] text-slate-900"
+                        onChange={e => {
+                          setGuardianContact(sanitizePhoneInput(e.target.value));
+                          if (fieldErrors.guardianContact) setFieldErrors(prev => ({ ...prev, guardianContact: '' }));
+                        }}
+                        onKeyDown={handlePhoneKeyDown}
+                        maxLength={16}
+                        className={`w-full p-2.5 rounded-md border bg-white focus:outline-none focus:ring-2 text-slate-900 ${
+                          fieldErrors.guardianContact
+                            ? 'border-red-500 focus:ring-red-500 bg-red-50/20'
+                            : 'border-[#CBD5E1] focus:ring-[#4F46E5]'
+                        }`}
                       />
+                      {fieldErrors.guardianContact && (
+                        <p className="text-[11px] text-red-600 mt-1 font-medium">{fieldErrors.guardianContact}</p>
+                      )}
                     </div>
                   </div>
 
@@ -826,12 +929,21 @@ export const CompleteProfilePage: React.FC = () => {
                         type="number"
                         placeholder="2024"
                         value={admissionYear}
-                        onChange={e => setAdmissionYear(e.target.value)}
-                        required
+                        onChange={e => {
+                          setAdmissionYear(e.target.value);
+                          if (fieldErrors.admissionYear) setFieldErrors(prev => ({ ...prev, admissionYear: '' }));
+                        }}
                         min={2018}
                         max={2030}
-                        className="w-full p-2.5 rounded-md border border-[#E2E8F0] bg-white focus:outline-none focus:ring-2 focus:ring-[#4F46E5] text-slate-900"
+                        className={`w-full p-2.5 rounded-md border bg-white focus:outline-none focus:ring-2 text-slate-900 ${
+                          fieldErrors.admissionYear
+                            ? 'border-red-500 focus:ring-red-500 bg-red-50/20'
+                            : 'border-[#CBD5E1] focus:ring-[#4F46E5]'
+                        }`}
                       />
+                      {fieldErrors.admissionYear && (
+                        <p className="text-[11px] text-red-600 mt-1 font-medium">{fieldErrors.admissionYear}</p>
+                      )}
                     </div>
 
                     <div>
@@ -841,7 +953,7 @@ export const CompleteProfilePage: React.FC = () => {
                       <select
                         value={gender}
                         onChange={e => setGender(e.target.value as any)}
-                        className="w-full p-2.5 rounded-md border border-[#E2E8F0] bg-white focus:outline-none focus:ring-2 focus:ring-[#4F46E5] text-slate-900 font-medium"
+                        className="w-full p-2.5 rounded-md border border-[#CBD5E1] bg-white focus:outline-none focus:ring-2 focus:ring-[#4F46E5] text-slate-900 font-medium"
                       >
                         <option value="male">Male</option>
                         <option value="female">Female</option>
@@ -863,10 +975,19 @@ export const CompleteProfilePage: React.FC = () => {
                       type="text"
                       placeholder={isLabAssistant ? 'e.g. Diploma / B.Tech in EEE' : 'e.g. Ph.D. / M.Tech in Electrical Engineering'}
                       value={qualification}
-                      onChange={e => setQualification(e.target.value)}
-                      required
-                      className="w-full p-2.5 rounded-md border border-[#E2E8F0] bg-white focus:outline-none focus:ring-2 focus:ring-[#4F46E5] text-slate-900"
+                      onChange={e => {
+                        setQualification(e.target.value);
+                        if (fieldErrors.qualification) setFieldErrors(prev => ({ ...prev, qualification: '' }));
+                      }}
+                      className={`w-full p-2.5 rounded-md border bg-white focus:outline-none focus:ring-2 text-slate-900 ${
+                        fieldErrors.qualification
+                          ? 'border-red-500 focus:ring-red-500 bg-red-50/20'
+                          : 'border-[#CBD5E1] focus:ring-[#4F46E5]'
+                      }`}
                     />
+                    {fieldErrors.qualification && (
+                      <p className="text-[11px] text-red-600 mt-1 font-medium">{fieldErrors.qualification}</p>
+                    )}
                   </div>
 
                   <div>
@@ -877,10 +998,19 @@ export const CompleteProfilePage: React.FC = () => {
                       type="text"
                       placeholder="e.g. Power Systems, Machine Design, Embedded Systems"
                       value={specialization}
-                      onChange={e => setSpecialization(e.target.value)}
-                      required
-                      className="w-full p-2.5 rounded-md border border-[#E2E8F0] bg-white focus:outline-none focus:ring-2 focus:ring-[#4F46E5] text-slate-900"
+                      onChange={e => {
+                        setSpecialization(e.target.value);
+                        if (fieldErrors.specialization) setFieldErrors(prev => ({ ...prev, specialization: '' }));
+                      }}
+                      className={`w-full p-2.5 rounded-md border bg-white focus:outline-none focus:ring-2 text-slate-900 ${
+                        fieldErrors.specialization
+                          ? 'border-red-500 focus:ring-red-500 bg-red-50/20'
+                          : 'border-[#CBD5E1] focus:ring-[#4F46E5]'
+                      }`}
                     />
+                    {fieldErrors.specialization && (
+                      <p className="text-[11px] text-red-600 mt-1 font-medium">{fieldErrors.specialization}</p>
+                    )}
                   </div>
 
                   <div>
@@ -891,10 +1021,19 @@ export const CompleteProfilePage: React.FC = () => {
                       type="text"
                       placeholder="e.g. 6 Years"
                       value={experience}
-                      onChange={e => setExperience(e.target.value)}
-                      required
-                      className="w-full p-2.5 rounded-md border border-[#E2E8F0] bg-white focus:outline-none focus:ring-2 focus:ring-[#4F46E5] text-slate-900"
+                      onChange={e => {
+                        setExperience(e.target.value);
+                        if (fieldErrors.experience) setFieldErrors(prev => ({ ...prev, experience: '' }));
+                      }}
+                      className={`w-full p-2.5 rounded-md border bg-white focus:outline-none focus:ring-2 text-slate-900 ${
+                        fieldErrors.experience
+                          ? 'border-red-500 focus:ring-red-500 bg-red-50/20'
+                          : 'border-[#CBD5E1] focus:ring-[#4F46E5]'
+                      }`}
                     />
+                    {fieldErrors.experience && (
+                      <p className="text-[11px] text-red-600 mt-1 font-medium">{fieldErrors.experience}</p>
+                    )}
                   </div>
 
                   <div>
@@ -905,10 +1044,19 @@ export const CompleteProfilePage: React.FC = () => {
                       type="text"
                       placeholder={isLabAssistant ? 'e.g. Power Electronics Lab - Room 102' : 'e.g. Cabin 204, Academic Block 2'}
                       value={officeRoomNumber}
-                      onChange={e => setOfficeRoomNumber(e.target.value)}
-                      required
-                      className="w-full p-2.5 rounded-md border border-[#E2E8F0] bg-white focus:outline-none focus:ring-2 focus:ring-[#4F46E5] text-slate-900"
+                      onChange={e => {
+                        setOfficeRoomNumber(e.target.value);
+                        if (fieldErrors.officeRoomNumber) setFieldErrors(prev => ({ ...prev, officeRoomNumber: '' }));
+                      }}
+                      className={`w-full p-2.5 rounded-md border bg-white focus:outline-none focus:ring-2 text-slate-900 ${
+                        fieldErrors.officeRoomNumber
+                          ? 'border-red-500 focus:ring-red-500 bg-red-50/20'
+                          : 'border-[#CBD5E1] focus:ring-[#4F46E5]'
+                      }`}
                     />
+                    {fieldErrors.officeRoomNumber && (
+                      <p className="text-[11px] text-red-600 mt-1 font-medium">{fieldErrors.officeRoomNumber}</p>
+                    )}
                   </div>
                 </div>
               )}
@@ -921,10 +1069,19 @@ export const CompleteProfilePage: React.FC = () => {
                   type="text"
                   placeholder="Street Address, Hostel Block, Room Number"
                   value={address}
-                  onChange={e => setAddress(e.target.value)}
-                  required={isStudent}
-                  className="w-full p-2.5 rounded-md border border-[#E2E8F0] bg-white focus:outline-none focus:ring-2 focus:ring-[#4F46E5] text-slate-900"
+                  onChange={e => {
+                    setAddress(e.target.value);
+                    if (fieldErrors.address) setFieldErrors(prev => ({ ...prev, address: '' }));
+                  }}
+                  className={`w-full p-2.5 rounded-md border bg-white focus:outline-none focus:ring-2 text-slate-900 ${
+                    fieldErrors.address
+                      ? 'border-red-500 focus:ring-red-500 bg-red-50/20'
+                      : 'border-[#CBD5E1] focus:ring-[#4F46E5]'
+                  }`}
                 />
+                {fieldErrors.address && (
+                  <p className="text-[11px] text-red-600 mt-1 font-medium">{fieldErrors.address}</p>
+                )}
               </div>
 
               <div className="text-xs">
@@ -935,9 +1092,21 @@ export const CompleteProfilePage: React.FC = () => {
                   type="tel"
                   placeholder="+91 99887 76655"
                   value={emergencyContact}
-                  onChange={e => setEmergencyContact(e.target.value)}
-                  className="w-full p-2.5 rounded-md border border-[#E2E8F0] bg-white focus:outline-none focus:ring-2 focus:ring-[#4F46E5] text-slate-900 font-medium"
+                  onChange={e => {
+                    setEmergencyContact(sanitizePhoneInput(e.target.value));
+                    if (fieldErrors.emergencyContact) setFieldErrors(prev => ({ ...prev, emergencyContact: '' }));
+                  }}
+                  onKeyDown={handlePhoneKeyDown}
+                  maxLength={16}
+                  className={`w-full p-2.5 rounded-md border bg-white focus:outline-none focus:ring-2 text-slate-900 font-medium ${
+                    fieldErrors.emergencyContact
+                      ? 'border-red-500 focus:ring-red-500 bg-red-50/20'
+                      : 'border-[#CBD5E1] focus:ring-[#4F46E5]'
+                  }`}
                 />
+                {fieldErrors.emergencyContact && (
+                  <p className="text-[11px] text-red-600 mt-1 font-medium">{fieldErrors.emergencyContact}</p>
+                )}
               </div>
             </div>
 

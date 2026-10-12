@@ -67,6 +67,15 @@ export const QueriesModule: React.FC = () => {
      (u.department && u.department.toLowerCase().includes(recipientDeptCode.toLowerCase())))
   );
 
+  // Auto-select first available faculty in chosen department
+  useEffect(() => {
+    if (recipientTarget === 'faculty' && deptFaculty.length > 0) {
+      if (!recipientFacultyId || !deptFaculty.some(f => f.id === recipientFacultyId)) {
+        setRecipientFacultyId(deptFaculty[0].id);
+      }
+    }
+  }, [recipientTarget, deptFaculty, recipientFacultyId]);
+
   // Synchronize selected ticket smoothly when list changes or filter updates
   useEffect(() => {
     if (!selectedQueryId && authorizedQueries.length > 0) {
@@ -133,36 +142,38 @@ export const QueriesModule: React.FC = () => {
       recipientRole = 'hod';
       recipientType = 'hod';
       recipientName = `Head of Department (${targetDept})`;
-      // Check if there is an authoritative HOD user for this department
-      const hodUser = users.find(u => u.role === 'hod' && u.departmentCode?.toUpperCase() === targetDept);
+      const hodUser = users.find(u => u.role === 'hod' && (u.departmentCode?.toUpperCase() === targetDept || (u.department && u.department.toLowerCase().includes(targetDept.toLowerCase()))));
       if (hodUser) {
         recipientId = hodUser.id;
         recipientName = `HOD of ${targetDept} (${hodUser.name})`;
       }
     } else if (recipientTarget === 'faculty') {
       recipientRole = 'faculty';
-      if (recipientFacultyId) {
-        const facUser = deptFaculty.find(f => f.id === recipientFacultyId);
-        if (facUser) {
-          recipientType = 'specific_user';
-          recipientId = facUser.id;
-          recipientName = `Prof. ${facUser.name} (${targetDept})`;
-        } else {
-          recipientType = 'faculty';
-          recipientName = `Faculty of ${targetDept}`;
-        }
-      } else {
-        recipientType = 'faculty';
-        recipientName = `Faculty of ${targetDept}`;
+      const facUser = deptFaculty.find(f => f.id === recipientFacultyId) || deptFaculty[0];
+      if (!facUser) {
+        showNotification('error', `No registered faculty member found in ${targetDept}. Please select another department or HOD.`);
+        return;
       }
+      recipientType = 'specific_user';
+      recipientId = facUser.id;
+      recipientName = `Prof. ${facUser.name} (${targetDept})`;
     } else if (recipientTarget === 'lab_assistant') {
       recipientRole = 'lab_assistant';
       recipientType = 'lab_assistant';
       recipientName = `Laboratory In-Charge (${targetDept})`;
+      const labUser = users.find(u => u.role === 'lab_assistant' && (u.departmentCode?.toUpperCase() === targetDept || (u.department && u.department.toLowerCase().includes(targetDept.toLowerCase()))));
+      if (labUser) {
+        recipientId = labUser.id;
+        recipientName = `Lab In-Charge (${labUser.name})`;
+      }
     } else if (recipientTarget === 'admin') {
       recipientRole = 'admin';
       recipientType = 'admin';
       targetDept = 'ADMIN';
+      const adminUser = users.find(u => u.role === 'admin');
+      if (adminUser) {
+        recipientId = adminUser.id;
+      }
       recipientName = 'Office of the Dean / Academic Governance';
     }
 
@@ -679,26 +690,33 @@ export const QueriesModule: React.FC = () => {
                 {recipientTarget === 'faculty' && (
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">
-                      Select Faculty Member ({recipientDeptCode})
+                      Select Specific Faculty Member ({recipientDeptCode}) *
                     </label>
                     <select
+                      required
                       value={recipientFacultyId}
                       onChange={e => setRecipientFacultyId(e.target.value)}
                       className="w-full text-xs p-2 rounded-md border border-[#CBD5E1] bg-white font-medium text-slate-900 focus:ring-1 focus:ring-[#4F46E5]"
                     >
-                      <option value="">All Faculty of {recipientDeptCode} (General)</option>
-                      {deptFaculty.map(f => (
-                        <option key={f.id} value={f.id}>
-                          Prof. {f.name} ({f.designation || 'Faculty Member'})
-                        </option>
-                      ))}
+                      {deptFaculty.length === 0 ? (
+                        <option value="">No registered faculty found in this department</option>
+                      ) : (
+                        deptFaculty.map(f => (
+                          <option key={f.id} value={f.id}>
+                            Prof. {f.name} ({f.designation || 'Faculty Member'})
+                          </option>
+                        ))
+                      )}
                     </select>
                   </div>
                 )}
 
-                <p className="text-[10px] text-slate-500 leading-relaxed italic">
-                  Privacy Guarantee: Only you and the designated {recipientTarget === 'hod' ? `HOD of ${recipientDeptCode}` : recipientTarget === 'faculty' ? `Faculty of ${recipientDeptCode}` : recipientTarget === 'lab_assistant' ? `Lab In-Charge of ${recipientDeptCode}` : 'Dean'} will be able to view this query.
-                </p>
+                <div className="p-2.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span className="font-semibold">
+                    Strict Confidentiality: Visible ONLY to you (sender) and the designated recipient. No other students or faculty can view this.
+                  </span>
+                </div>
               </div>
 
               <div>

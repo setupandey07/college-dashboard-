@@ -7,7 +7,8 @@ import {
   Subject,
   DepartmentInfo,
   AcademicQuery,
-  AssessmentRecord
+  AssessmentRecord,
+  MentorNote
 } from '../../types';
 import { AcademicSection } from '../firestore';
 import { ClassTimetable } from '../firestore/timetables';
@@ -19,10 +20,13 @@ export type AcademicAiIntent =
   | 'student_marks'
   | 'student_study_plan'
   | 'student_focus_areas'
+  | 'student_exam_prep'
+  | 'student_ask_mentor'
   | 'faculty_student_risk'
   | 'faculty_attendance_issues'
   | 'faculty_class_performance'
   | 'faculty_mentees'
+  | 'faculty_mentee_guidance'
   | 'faculty_syllabus_coverage'
   | 'hod_department_summary'
   | 'hod_students_at_risk'
@@ -62,6 +66,7 @@ export interface ScopedAcademicContext {
     enrolledSubjects: Subject[];
     absentSessions: AttendanceSession[];
     queries: AcademicQuery[];
+    mentor?: UserProfile;
   };
 
   // Faculty specific scoped data
@@ -70,9 +75,12 @@ export interface ScopedAcademicContext {
     assignedClassrooms: AcademicSection[];
     assignedStudents: UserProfile[];
     mentees: UserProfile[];
+    mentorNotes: MentorNote[];
     conductedSessions: AttendanceSession[];
     studentAttendanceRecords: StudentSubjectAttendance[];
     studentMarksRecords: StudentSubjectMarks[];
+    menteeAttendanceRecords?: StudentSubjectAttendance[];
+    menteeMarksRecords?: StudentSubjectMarks[];
     queries: AcademicQuery[];
   };
 
@@ -83,6 +91,8 @@ export interface ScopedAcademicContext {
     departmentInfo?: DepartmentInfo;
     students: UserProfile[];
     faculty: UserProfile[];
+    mentors: UserProfile[];
+    mentorNotes: MentorNote[];
     classrooms: AcademicSection[];
     subjects: Subject[];
     sessions: AttendanceSession[];
@@ -98,6 +108,9 @@ export interface ScopedAcademicContext {
     totalFaculty: number;
     totalClassrooms: number;
     totalSubjects: number;
+    totalMentors: number;
+    totalMentees: number;
+    mentorNotes: MentorNote[];
     allAttendanceSummaries: StudentSubjectAttendance[];
     allMarks: StudentSubjectMarks[];
     allQueries: AcademicQuery[];

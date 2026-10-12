@@ -17,15 +17,44 @@ export function detectAcademicIntent(query: string, role: UserRole): AcademicAiI
   // 1. STUDENT INTENTS
   // ==========================================
   if (role === 'student') {
+    // Human mentor connection intent
+    if (
+      lower.includes('who is my mentor') ||
+      lower.includes('ask my mentor') ||
+      lower.includes('ask mentor') ||
+      lower.includes('my faculty mentor') ||
+      lower.includes('contact mentor') ||
+      lower.includes('mentor contact') ||
+      lower.includes('talk to mentor')
+    ) {
+      return 'student_ask_mentor';
+    }
+
+    // Exam preparation
+    if (
+      lower.includes('prepare for exam') ||
+      lower.includes('exam in') ||
+      lower.includes('prepare before exams') ||
+      lower.includes('exam prep') ||
+      lower.includes('upcoming exam') ||
+      lower.includes('finals prep') ||
+      lower.includes('mid sem prep')
+    ) {
+      return 'student_exam_prep';
+    }
+
     // Attendance recovery / calculation questions
     if (
       lower.includes('reach 75') ||
       lower.includes('recover') ||
       lower.includes('how many more') ||
       lower.includes('how many classes do i need') ||
+      lower.includes('how many classes should i attend') ||
       lower.includes('miss the next') ||
       lower.includes('miss 2') ||
       lower.includes('safely miss') ||
+      lower.includes('if i attend every class') ||
+      lower.includes('when will my attendance recover') ||
       lower.includes('kitne din') ||
       lower.includes('kitni class') ||
       lower.includes('consecutive classes')
@@ -33,34 +62,42 @@ export function detectAcademicIntent(query: string, role: UserRole): AcademicAiI
       return 'student_attendance_recovery';
     }
 
+    // Missed syllabus / absence catch-up
+    if (
+      lower.includes('what did i miss') ||
+      lower.includes('what syllabus did i miss') ||
+      lower.includes('missed syllabus') ||
+      lower.includes('classes i missed') ||
+      lower.includes('topics missed') ||
+      lower.includes('covered during my absence') ||
+      lower.includes('cover what i missed') ||
+      lower.includes('i was absent') ||
+      lower.includes('absent for') ||
+      lower.includes('missed classes')
+    ) {
+      return 'student_missed_syllabus';
+    }
+
     // General attendance queries
     if (
+      lower.includes('check my attendance') ||
+      lower.includes('my attendance') ||
       lower.includes('attendance') ||
       lower.includes('absent') ||
       lower.includes('attended') ||
       lower.includes('present') ||
       lower.includes('shortage') ||
       lower.includes('lowest attendance') ||
+      lower.includes('classes have i missed') ||
       lower.includes('at risk')
     ) {
       return 'student_attendance';
     }
 
-    // Missed syllabus intelligence
-    if (
-      lower.includes('missed syllabus') ||
-      lower.includes('what syllabus did i miss') ||
-      lower.includes('classes i missed') ||
-      lower.includes('topics missed') ||
-      lower.includes('covered during my absence') ||
-      lower.includes('cover what i missed') ||
-      lower.includes('classes missed')
-    ) {
-      return 'student_missed_syllabus';
-    }
-
     // Marks and academic performance
     if (
+      lower.includes('check my marks') ||
+      lower.includes('my marks') ||
       lower.includes('marks') ||
       lower.includes('score') ||
       lower.includes('performance') ||
@@ -70,29 +107,39 @@ export function detectAcademicIntent(query: string, role: UserRole): AcademicAiI
       lower.includes('mid sem') ||
       lower.includes('end sem') ||
       lower.includes('weak subject') ||
-      lower.includes('marks dropped')
+      lower.includes('weakest') ||
+      lower.includes('am i improving') ||
+      lower.includes('marks falling') ||
+      lower.includes('marks dropped') ||
+      lower.includes('doing poorly') ||
+      lower.includes('doing well')
     ) {
       return 'student_marks';
     }
 
     // Study planning / 7-day recovery
     if (
+      lower.includes('what should i study') ||
+      lower.includes('what should i study today') ||
+      lower.includes('make my study plan') ||
+      lower.includes('make me a study plan') ||
       lower.includes('study plan') ||
       lower.includes('recovery plan') ||
       lower.includes('7-day') ||
-      lower.includes('5 days before') ||
-      lower.includes('exam preparation') ||
-      lower.includes('exam prep') ||
       lower.includes('timetable for study') ||
-      lower.includes('prepare for exam')
+      lower.includes('study schedule')
     ) {
       return 'student_study_plan';
     }
 
-    // Focus areas / priority
+    // Focus areas / priority / where am I currently
     if (
       lower.includes('focus on') ||
-      lower.includes('what should i study first') ||
+      lower.includes('what should i focus') ||
+      lower.includes('where am i currently') ||
+      lower.includes('what should i improve') ||
+      lower.includes('am i falling behind') ||
+      lower.includes('how can i recover') ||
       lower.includes('priority') ||
       lower.includes('immediate attention')
     ) {
@@ -104,38 +151,78 @@ export function detectAcademicIntent(query: string, role: UserRole): AcademicAiI
   // 2. FACULTY INTENTS
   // ==========================================
   if (role === 'faculty') {
+    // 1. Mentee Attendance Shortage / Below 75%
     if (
-      lower.includes('student risk') ||
-      lower.includes('at risk') ||
-      lower.includes('who is failing') ||
+      lower.includes('attendance below') ||
+      lower.includes('below 75') ||
+      lower.includes('shortage') ||
+      lower.includes('low attendance') ||
+      lower.includes('attendance issue') ||
+      lower.includes('attendance shortage') ||
       lower.includes('repeated absence') ||
-      lower.includes('attendance issue')
+      (lower.includes('attendance') && (lower.includes('mentee') || lower.includes('assigned')))
+    ) {
+      return 'faculty_attendance_issues';
+    }
+
+    // 2. Students Needing Academic Support / At Risk
+    if (
+      lower.includes('academic support') ||
+      lower.includes('need support') ||
+      lower.includes('need attention') ||
+      lower.includes('at risk') ||
+      lower.includes('failing') ||
+      lower.includes('falling marks') ||
+      lower.includes('student risk') ||
+      lower.includes('lagging') ||
+      lower.includes('struggling')
     ) {
       return 'faculty_student_risk';
     }
 
+    // 3. Mentee Performance Trends / Subject-wise Performance
     if (
-      lower.includes('mentee') ||
-      lower.includes('mentor summary') ||
-      lower.includes('mentees')
-    ) {
-      return 'faculty_mentees';
-    }
-
-    if (
-      lower.includes('class performance') ||
+      lower.includes('performance trend') ||
+      lower.includes('subject-wise performance') ||
       lower.includes('subject performance') ||
+      lower.includes('performance trends') ||
+      lower.includes('class performance') ||
       lower.includes('how is my assigned class')
     ) {
       return 'faculty_class_performance';
     }
 
+    // 4. Mentee Counseling & Guidance Protocol
+    if (
+      lower.includes('what should i discuss') ||
+      lower.includes('how to counsel') ||
+      lower.includes('discuss with this student') ||
+      lower.includes('suggested mentor action') ||
+      lower.includes('how to guide')
+    ) {
+      return 'faculty_mentee_guidance';
+    }
+
+    // 5. Syllabus Pacing
     if (
       lower.includes('syllabus covered') ||
       lower.includes('syllabus coverage') ||
       lower.includes('pacing')
     ) {
       return 'faculty_syllabus_coverage';
+    }
+
+    // 6. General Mentee Cohort / Roster
+    if (
+      lower.includes('my mentees') ||
+      lower.includes('mentee') ||
+      lower.includes('mentor summary') ||
+      lower.includes('mentees') ||
+      lower.includes('follow-up') ||
+      lower.includes('interacted recently') ||
+      lower.includes('unresolved concerns')
+    ) {
+      return 'faculty_mentees';
     }
   }
 
@@ -147,19 +234,27 @@ export function detectAcademicIntent(query: string, role: UserRole): AcademicAiI
       lower.includes('department summary') ||
       lower.includes('department health') ||
       lower.includes('how is my department') ||
-      lower.includes('overview')
+      lower.includes("this week's department summary") ||
+      lower.includes('prioritize')
     ) {
       return 'hod_department_summary';
     }
 
     if (
       lower.includes('students at risk') ||
-      lower.includes('attendance risk') ||
-      lower.includes('academic risk') ||
-      lower.includes('year attendance problem') ||
-      lower.includes('which year has')
+      lower.includes('which year needs attention') ||
+      lower.includes('immediate mentor intervention') ||
+      lower.includes('academic risk')
     ) {
       return 'hod_students_at_risk';
+    }
+
+    if (
+      lower.includes('attendance problems') ||
+      lower.includes('attendance risk') ||
+      lower.includes('section has attendance')
+    ) {
+      return 'hod_attendance_risk';
     }
 
     if (
@@ -167,12 +262,19 @@ export function detectAcademicIntent(query: string, role: UserRole): AcademicAiI
       lower.includes('queries') ||
       lower.includes('grievance') ||
       lower.includes('grievances') ||
-      lower.includes('student concern')
+      lower.includes('student concern') ||
+      lower.includes('major student concerns')
     ) {
       return 'hod_queries_grievances';
     }
 
-    if (lower.includes('mentor insight') || lower.includes('mentor program')) {
+    if (
+      lower.includes('mentor insight') ||
+      lower.includes('mentor program') ||
+      lower.includes('active mentors') ||
+      lower.includes('pending follow-up') ||
+      lower.includes('mentors have pending')
+    ) {
       return 'hod_mentor_insights';
     }
   }
@@ -185,7 +287,8 @@ export function detectAcademicIntent(query: string, role: UserRole): AcademicAiI
       lower.includes('institution summary') ||
       lower.includes('institutional summary') ||
       lower.includes('all departments') ||
-      lower.includes('college health')
+      lower.includes('college health') ||
+      lower.includes('how many students are currently flagged')
     ) {
       return 'admin_institution_summary';
     }
@@ -193,9 +296,28 @@ export function detectAcademicIntent(query: string, role: UserRole): AcademicAiI
     if (
       lower.includes('department comparison') ||
       lower.includes('compare department') ||
-      lower.includes('which department needs attention')
+      lower.includes('which department needs attention') ||
+      lower.includes('departments need attention')
     ) {
       return 'admin_department_comparison';
+    }
+
+    if (
+      lower.includes('mentor program') ||
+      lower.includes('mentor program summary') ||
+      lower.includes('low mentor engagement') ||
+      lower.includes('mentor program performing')
+    ) {
+      return 'admin_mentor_program';
+    }
+
+    if (
+      lower.includes('student concern') ||
+      lower.includes('grievance') ||
+      lower.includes('unresolved concerns') ||
+      lower.includes('common student concerns')
+    ) {
+      return 'admin_student_concerns';
     }
 
     if (lower.includes('attendance trend')) {
@@ -204,14 +326,6 @@ export function detectAcademicIntent(query: string, role: UserRole): AcademicAiI
 
     if (lower.includes('academic trend')) {
       return 'admin_academic_trends';
-    }
-
-    if (lower.includes('mentor program')) {
-      return 'admin_mentor_program';
-    }
-
-    if (lower.includes('student concern') || lower.includes('grievance')) {
-      return 'admin_student_concerns';
     }
   }
 

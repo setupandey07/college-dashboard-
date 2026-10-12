@@ -112,6 +112,7 @@ export const AnnouncementsModule: React.FC = () => {
           department: department === 'All Departments' ? undefined : department,
           authorName: currentUser.name,
           authorRole: currentUser.designation || currentUser.role.toUpperCase(),
+          authorId: currentUser.id,
           isPinned,
           attachmentName: attachmentName.trim() || undefined
         });

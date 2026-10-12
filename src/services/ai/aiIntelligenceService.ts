@@ -70,9 +70,89 @@ export async function queryAcademicIntelligence(
   switch (intent) {
     case 'student_attendance':
     case 'student_attendance_recovery': {
-      const attCalc = calculateStudentAttendance(context);
-      responseText = formatStudentAttendanceResponse(attCalc, intent === 'student_attendance_recovery');
-      calculatedMetrics = attCalc;
+      const queryLower = query.toLowerCase();
+      const resolvedList = context.student?.resolvedAttendance || [];
+      const specificSub = resolvedList.find(s =>
+        queryLower.includes(s.subjectName.toLowerCase()) ||
+        queryLower.includes(s.subjectCode.toLowerCase()) ||
+        (queryLower.includes('dc') && s.subjectName.toLowerCase().includes('dc')) ||
+        (queryLower.includes('math') && s.subjectName.toLowerCase().includes('math')) ||
+        (queryLower.includes('machine') && s.subjectName.toLowerCase().includes('machine'))
+      );
+
+      if (specificSub) {
+        const conducted = specificSub.totalClasses;
+        const attended = specificSub.attendedClasses;
+        const currentPct = specificSub.percentage;
+        const threshold = context.threshold || 75;
+        const isEligible = currentPct >= threshold;
+        const needed = Math.max(0, Math.ceil((0.75 * conducted - attended) / 0.25));
+        const safeMiss = Math.max(0, Math.floor((attended - 0.75 * conducted) / 0.75));
+
+        responseText = `### Attendance Status: ${specificSub.subjectName} (${specificSub.subjectCode})
+- **Current Standing**: **${currentPct}%** (${attended}/${conducted} classes attended)
+- **Exam Status**: ${isEligible ? '🟢 Safe (Eligible)' : '🔴 Below Statutory 75%'}
+
+### Recovery & Margin
+${isEligible
+  ? `- You can safely miss up to **${safeMiss}** more classes while maintaining $\\ge 75\\%$.`
+  : `- You must attend **${needed} consecutive future classes** without absence to reach ${threshold}%.`}
+
+### Action
+- Ensure 100% attendance in your upcoming **${specificSub.subjectName}** lectures and laboratory sessions.`;
+        calculatedMetrics = { specificSub, needed, safeMiss, currentPct };
+      } else {
+        const attCalc = calculateStudentAttendance(context);
+        responseText = formatStudentAttendanceResponse(attCalc, intent === 'student_attendance_recovery');
+        calculatedMetrics = attCalc;
+      }
+      break;
+    }
+
+    case 'student_ask_mentor': {
+      const mentor = context.student?.mentor;
+      if (!mentor) {
+        responseText = `### Faculty Mentorship Status
+Your profile does not currently have an assigned faculty mentor recorded in the system.
+
+### Recommended Steps:
+1. Reach out to your **Head of Department (${context.user.departmentCode || context.user.department})** or class teacher for official mentor assignment.
+2. In the meantime, you can ask me anything about your syllabus, attendance recovery, marks, or study plans!`;
+      } else {
+        responseText = `### Your Faculty Mentor: ${mentor.name}
+- **Department**: ${mentor.department || context.user.department}
+- **Designation / Role**: ${mentor.designation || 'Faculty Mentor'}
+- **Contact / Office**: ${mentor.email || mentor.phone || 'AcademicCore Internal Messaging'}
+
+### How to Connect:
+You can communicate directly with ${mentor.name} by clicking the **[Ask My Mentor]** button on your dashboard. Your question will be submitted securely as an academic query directed specifically to your mentor.`;
+      }
+      calculatedMetrics = { mentor };
+      break;
+    }
+
+    case 'student_exam_prep': {
+      const marksCalc = calculateStudentMarksPerformance(context);
+      const enrolled = context.student?.enrolledSubjects || [];
+      const weakSubs = marksCalc.needsAttentionSubjects.concat(marksCalc.criticalSubjects);
+      const focusSub = weakSubs.length > 0 ? weakSubs[0].subject : (enrolled[0]?.name || 'Core Engineering');
+
+      responseText = `### Comprehensive Exam Preparation Cadence
+Targeting upcoming semester Continuous Internal Assessments (CIA) and Final Examinations.
+
+### 1. High-Priority Focus Area
+- **Primary Subject**: **${focusSub}** (Identified as requiring reinforcement based on internal assessment records).
+- **Benchmark Goal**: Maintain average score $\\ge 60\\%$ to secure optimal semester grades.
+
+### 2. Structured Revision Framework
+- **Days 1–3 (Core Concepts & Derivations)**: Re-derive all fundamental equations from Units 1 and 2.
+- **Days 4–6 (Numerical Problem Solving)**: Solve textbook exercise numericals and past 3 years' question papers.
+- **Days 7–8 (Timed Mock Assessment)**: Self-timed 90-minute mock examination without reference notes.
+- **Days 9–10 (Formula Consolidation)**: Rapid formula review and doubt resolution with faculty.
+
+### 3. Immediate Action Today
+Begin with ${focusSub} Unit 1 summary notes and practice 3 key numerical problems before evening.`;
+      calculatedMetrics = { focusSub, weakSubs };
       break;
     }
 
@@ -122,10 +202,28 @@ ${missedCalc.identifiedTopics.length > 0 ? `3. **Missed Topics Catch-Up**: Revie
       break;
     }
 
+    case 'faculty_mentee_guidance': {
+      responseText = `### Mentee Counseling & Guidance Protocol
+When advising assigned students on academic performance and attendance:
+
+### 1. Root Cause Identification
+- For attendance drops, determine if absences were due to illness, transport, or family circumstances before discussing administrative penalties.
+- For marks decline, review whether difficulties are conceptual (theory) or analytical (numericals).
+
+### 2. Concrete Recovery Milestones
+- Establish a 2-week target (e.g. 100% attendance in scheduled classes for the next 10 academic days).
+- Recommend specific lecture units and problem sets from the course syllabus.
+
+### 3. Record Private Notes
+- Use the **Add Note** option in Mentor Insight to document student responses and set status to **Contacted** or **Monitoring**.`;
+      break;
+    }
+
     case 'faculty_student_risk':
     case 'faculty_attendance_issues': {
       const riskCalc = calculateFacultyRisk(context);
-      responseText = formatFacultyRiskResponse(riskCalc);
+      const isAttendanceOnly = intent === 'faculty_attendance_issues';
+      responseText = formatFacultyRiskResponse(riskCalc, isAttendanceOnly);
       calculatedMetrics = riskCalc;
       break;
     }
@@ -134,26 +232,82 @@ ${missedCalc.identifiedTopics.length > 0 ? `3. **Missed Topics Catch-Up**: Revie
       const mentees = context.faculty?.mentees || [];
       if (mentees.length === 0) {
         responseText = `### Mentee Summary
-You currently have no students assigned under your direct faculty mentorship program.`;
+You currently have no students assigned under your direct faculty mentorship program. Contact your Head of Department to allocate mentees.`;
       } else {
         const rows = mentees.map(m =>
-          `- **${m.name}** (${m.regId || 'USN'}): ${m.department} • ${m.currentAcademicYear || 'Undergraduate'}`
+          `- **${m.name}** (${m.regId || 'USN'}): ${m.department || context.user.department} • Year ${m.currentAcademicYear || (m.semester ? Math.ceil(m.semester / 2) : 1)} ${m.section ? `• Section ${m.section}` : ''}`
         ).join('\n');
 
-        responseText = `### Mentee Program Summary
-- **Total Mentees Assigned**: ${mentees.length} students
+        responseText = `### Mentee Cohort Summary
+- **Total Assigned Mentees**: ${mentees.length} students
 
-### Mentee Roster
+### Mentee Cohort Roster:
 ${rows}
 
 ### Guidance
-Review attendance records for your mentees bi-weekly to prevent exam shortage issues.`;
+Review attendance and assessment scores bi-weekly to prevent exam shortage issues and identify students requiring academic counseling.`;
       }
       break;
     }
 
     case 'faculty_class_performance':
     case 'faculty_syllabus_coverage': {
+      const queryLower = query.toLowerCase();
+      const isMenteeTrendQuery = queryLower.includes('mentee') || queryLower.includes('performance trend');
+      const mentees = context.faculty?.mentees || [];
+      const menteeMarks = context.faculty?.menteeMarksRecords || [];
+      const menteeAttendance = context.faculty?.menteeAttendanceRecords || [];
+
+      if (isMenteeTrendQuery && mentees.length > 0) {
+        const subjectStatsMap = new Map<string, { subjectName: string; marks: number[]; attPcts: number[] }>();
+
+        menteeMarks.forEach(m => {
+          const key = m.subjectCode || m.subjectName;
+          if (!key) return;
+          const entry = subjectStatsMap.get(key) || { subjectName: m.subjectName || key, marks: [], attPcts: [] };
+          if (m.total !== null && m.total !== undefined) entry.marks.push(m.total);
+          subjectStatsMap.set(key, entry);
+        });
+
+        menteeAttendance.forEach(a => {
+          const key = a.subjectCode || a.subjectName;
+          if (!key) return;
+          const entry = subjectStatsMap.get(key) || { subjectName: a.subjectName || key, marks: [], attPcts: [] };
+          if (a.percentage !== undefined && a.percentage !== null) entry.attPcts.push(a.percentage);
+          subjectStatsMap.set(key, entry);
+        });
+
+        if (subjectStatsMap.size === 0) {
+          responseText = `### Mentee Subject-Wise Performance Trends
+- **Cohort Size**: ${mentees.length} assigned mentees
+- **Assessment Records**: No Continuous Internal Assessment (CIA) marks or attendance records have been published for this cohort yet.
+
+### Recommendation:
+Check with department exam coordinators once Minor 1 or Mid-term assessment rosters are published.`;
+        } else {
+          const rows = Array.from(subjectStatsMap.entries()).map(([code, stat]) => {
+            const avgMark = stat.marks.length > 0
+              ? `${Math.round(stat.marks.reduce((a, b) => a + b, 0) / stat.marks.length)}%`
+              : 'Marks not published';
+            const avgAtt = stat.attPcts.length > 0
+              ? `${Math.round(stat.attPcts.reduce((a, b) => a + b, 0) / stat.attPcts.length)}%`
+              : 'Attendance not logged';
+            return `- **${stat.subjectName}** (${code}): Average CIA: **${avgMark}** | Average Attendance: **${avgAtt}**`;
+          }).join('\n');
+
+          responseText = `### Mentee Subject-Wise Performance Trends
+- **Cohort Size**: ${mentees.length} assigned students
+
+### Subject Performance Ledger:
+${rows}
+
+### Academic Guidance:
+- Focus counseling on subjects where assessment marks are lagging below 50%.
+- Review tutorial problem sheets with respective subject teachers.`;
+        }
+        break;
+      }
+
       const subs = context.faculty?.assignedSubjects || [];
       if (subs.length === 0) {
         responseText = `### Class & Syllabus Performance
@@ -247,21 +401,59 @@ University guidelines require all academic evaluation discrepancies to receive t
     case 'career':
     case 'general':
     default: {
-      // 3. If Gemini is available, pass the query along with user context
+      // 3. Grounded Gemini integration with Scoped Database Records
       if (aiInstance) {
         try {
           const dept = context.user.departmentCode || context.user.department || 'Engineering';
           const recentHistory = history.slice(-6).map(m => `${m.sender === 'user' ? 'User' : 'AcademicCore AI'}: ${m.text}`).join('\n\n');
 
-          const prompt = `You are AcademicCore AI, a professional academic and engineering intelligence system.
+          // Build grounded academic data snapshot
+          let groundedDataSummary = '';
+          if (role === 'student' && context.student) {
+            groundedDataSummary = `STUDENT REAL DATA:
+- Overall Attendance: ${context.student.overallAttendancePct}% (${context.student.totalAttended} attended out of ${context.student.totalConducted} conducted)
+- Attendance Safe: ${context.student.isEligible ? 'Yes (>= 75%)' : 'No (< 75%)'}
+- Enrolled Subjects: ${context.student.resolvedAttendance.map(s => `${s.subjectName} (${s.subjectCode}): ${s.percentage}% (${s.attendedClasses}/${s.totalClasses})`).join(', ') || 'None'}
+- Assessment Scores (CIA): ${context.student.marks.map(m => `${m.subjectName}: ${m.total}%`).join(', ') || 'Pending'}
+- Declared Career Goal: ${context.user.mentorshipProfile?.preferredCareerPath || 'Engineering'}
+- Declared Short-term Goal: ${context.user.mentorshipProfile?.shortTermGoals || 'Academic growth'}
+- Assigned Mentor: ${context.student.mentor ? `${context.student.mentor.name} (${context.student.mentor.department})` : 'Unassigned'}`;
+          } else if (role === 'faculty' && context.faculty) {
+            groundedDataSummary = `FACULTY REAL DATA:
+- Assigned Mentees Count: ${context.faculty.mentees.length}
+- Mentee Names: ${context.faculty.mentees.map(m => `${m.name} (${m.regId || 'USN'})`).join(', ') || 'None'}
+- Assigned Subjects: ${context.faculty.assignedSubjects.map(s => `${s.name} (${s.code})`).join(', ') || 'None'}`;
+          } else if (role === 'hod' && context.hod) {
+            groundedDataSummary = `HOD REAL DATA (${context.hod.departmentCode}):
+- Department Students: ${context.hod.students.length}
+- Department Faculty: ${context.hod.faculty.length}
+- Open Queries: ${context.hod.queries.filter(q => q.status !== 'resolved').length}`;
+          } else if (role === 'admin' && context.admin) {
+            groundedDataSummary = `ADMIN REAL DATA:
+- Total Departments: ${context.admin.departments.length}
+- Total Students: ${context.admin.totalStudents}
+- Total Faculty: ${context.admin.totalFaculty}`;
+          }
+
+          const prompt = `You are AcademicCore AI, a senior academic mentor and engineering intelligence assistant.
 User Role: ${role.toUpperCase()}
 Department: ${dept}
-Query: ${query}
+User: ${context.user.name}
+
+GROUNDED REAL DATABASE RECORDS:
+${groundedDataSummary}
+
+Query from User: ${query}
 
 Previous context:
 ${recentHistory}
 
-Provide a direct, accurate, engaging answer. For concepts, use clear analogies and step-by-step technical depth. For numericals, use Given -> Formula -> Substitution -> Result. Never repeat boilerplate greetings.`;
+INSTRUCTIONS:
+1. Always ground your answers in the real authenticated records above. Never fabricate numbers or names.
+2. If data is not available in the records, clearly explain that it is not available yet instead of guessing.
+3. For engineering concepts, teach clearly step by step with fundamental principles, formulas, real-world engineering applications, and step-by-step numerical examples where applicable.
+4. For attendance recovery, use the exact formula N = 3*Conducted - 4*Attended for 75% target.
+5. Provide actionable, supportive guidance tailored to the user's role. Keep tone respectful, encouraging, and academically rigorous.`;
 
           const result = await aiInstance.models.generateContent({
             model: 'gemini-2.5-flash',
@@ -272,11 +464,10 @@ Provide a direct, accurate, engaging answer. For concepts, use clear analogies a
             responseText = result.text.trim();
           }
         } catch (err) {
-          console.warn('Gemini call error in fallback, using local response generator:', err);
+          console.warn('Gemini call error, using local fallback:', err);
         }
       }
 
-      // If Gemini did not populate responseText, use structured educational fallback
       if (!responseText) {
         responseText = generateAcademicEngineeringFallback(query, intent, context);
       }

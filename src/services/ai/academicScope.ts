@@ -6,7 +6,8 @@ import {
   AttendanceSession,
   Subject,
   DepartmentInfo,
-  AcademicQuery
+  AcademicQuery,
+  MentorNote
 } from '../../types';
 import { AcademicSection } from '../firestore';
 import { ClassTimetable } from '../firestore/timetables';
@@ -32,6 +33,7 @@ export function resolveUserScope(
     queries: AcademicQuery[];
     users: UserProfile[];
     timetables: ClassTimetable[];
+    mentorNotes?: MentorNote[];
   }
 ): ScopedAcademicContext {
   const {
@@ -43,7 +45,8 @@ export function resolveUserScope(
     studentMarks,
     queries,
     users,
-    timetables
+    timetables,
+    mentorNotes = []
   } = data;
 
   const threshold = INSTITUTIONAL_ATTENDANCE_THRESHOLD;
@@ -126,6 +129,14 @@ export function resolveUserScope(
     // Student's own queries
     const myQueries = queries.filter(q => q.createdByUserId === studentId || q.studentId === studentId || q.usn === usn);
 
+    // Assigned Faculty Mentor (direct mentorId or departmental faculty advisor)
+    const myMentor = currentUser.mentorId
+      ? users.find(u => u.id === currentUser.mentorId)
+      : users.find(u => (u.role === 'faculty' || u.role === 'hod') && (
+          (stuDeptCode && (u.departmentCode || '').toUpperCase().trim() === stuDeptCode) ||
+          (myClassroom?.classTeacherId && u.id === myClassroom.classTeacherId)
+        ));
+
     baseContext.student = {
       resolvedAttendance,
       overallAttendancePct: agg.percentage,
@@ -138,7 +149,8 @@ export function resolveUserScope(
       timetable: myTimetable,
       enrolledSubjects,
       absentSessions,
-      queries: myQueries
+      queries: myQueries,
+      mentor: myMentor
     };
 
     return baseContext;
@@ -190,8 +202,26 @@ export function resolveUserScope(
       });
     });
 
-    // Mentees assigned to this faculty
-    const mentees = users.filter(u => (u as any).mentorId === facultyId || (u as any).facultyAdvisorId === facultyId);
+    // Mentees assigned to this faculty (STRICT: explicitly assigned mentees only)
+    const directMentees = users.filter(
+      u => u.role === 'student' && (u.mentorId === facultyId || (u as any).facultyAdvisorId === facultyId)
+    );
+    const mentees = directMentees;
+
+    // Private mentor notes authored by this faculty or for these mentees
+    const facultyMentorNotes = mentorNotes.filter(
+      n => n.mentorId === facultyId || directMentees.some(m => m.id === n.studentId)
+    );
+
+    // Filter attendance and marks specifically for this faculty's assigned mentees
+    const directMenteeIds = new Set(mentees.map(m => m.id));
+    const directMenteeRegIds = new Set<string>(mentees.map(m => m.regId).filter((r): r is string => Boolean(r)));
+    const menteeAttendanceRecords = studentAttendance.filter(
+      a => (Boolean(a.studentId) && directMenteeIds.has(a.studentId!)) || (Boolean(a.usn) && directMenteeRegIds.has(a.usn!))
+    );
+    const menteeMarksRecords = studentMarks.filter(
+      m => (Boolean(m.studentId) && directMenteeIds.has(m.studentId)) || (Boolean(m.rollNumber) && directMenteeRegIds.has(m.rollNumber!))
+    );
 
     // Attendance sessions conducted by this faculty
     const conductedSessions = attendanceSessions.filter(
@@ -218,9 +248,12 @@ export function resolveUserScope(
       assignedClassrooms,
       assignedStudents,
       mentees,
+      mentorNotes: facultyMentorNotes,
       conductedSessions,
       studentAttendanceRecords,
       studentMarksRecords,
+      menteeAttendanceRecords,
+      menteeMarksRecords,
       queries: facultyQueries
     };
 
@@ -296,12 +329,20 @@ export function resolveUserScope(
       return qDept === hodDeptCode || q.departmentId === deptInfo?.id;
     });
 
+    // Department mentors and private notes
+    const deptMentors = deptFaculty.filter(f => f.role === 'faculty' || f.role === 'hod');
+    const deptMentorNotes = mentorNotes.filter(n =>
+      (n.departmentCode || '').toUpperCase().trim() === hodDeptCode
+    );
+
     baseContext.hod = {
       departmentCode: hodDeptCode,
       departmentName: deptInfo?.name || currentUser.department,
       departmentInfo: deptInfo,
       students: deptStudents,
       faculty: deptFaculty,
+      mentors: deptMentors,
+      mentorNotes: deptMentorNotes,
       classrooms: deptClassrooms,
       subjects: deptSubjects,
       sessions: deptSessions,
@@ -318,6 +359,8 @@ export function resolveUserScope(
   // ==========================================
   const totalStudents = users.filter(u => u.role === 'student').length;
   const totalFaculty = users.filter(u => u.role === 'faculty').length;
+  const assignedMentorsCount = users.filter(u => u.role === 'faculty' && users.some(s => s.role === 'student' && s.mentorId === u.id)).length;
+  const assignedMenteesCount = users.filter(u => u.role === 'student' && Boolean(u.mentorId)).length;
 
   baseContext.admin = {
     departments,
@@ -325,6 +368,9 @@ export function resolveUserScope(
     totalFaculty,
     totalClassrooms: sections.length,
     totalSubjects: subjects.length,
+    totalMentors: assignedMentorsCount || totalFaculty,
+    totalMentees: assignedMenteesCount || totalStudents,
+    mentorNotes: mentorNotes || [],
     allAttendanceSummaries: studentAttendance,
     allMarks: studentMarks,
     allQueries: queries

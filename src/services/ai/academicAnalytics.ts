@@ -322,13 +322,13 @@ export function calculateStudentMarksPerformance(context: ScopedAcademicContext)
 }
 
 /**
- * 4. Deterministic Faculty Student Risk Analytics
+ * 4. Deterministic Faculty Student Risk Analytics (Strict Mentee Scope)
  */
 export function calculateFacultyRisk(context: ScopedAcademicContext): FacultyRiskSummaryResult {
   const faculty = context.faculty;
   const threshold = context.threshold;
 
-  if (!faculty || faculty.assignedStudents.length === 0) {
+  if (!faculty) {
     return {
       totalStudents: 0,
       atRiskCount: 0,
@@ -339,23 +339,47 @@ export function calculateFacultyRisk(context: ScopedAcademicContext): FacultyRis
     };
   }
 
-  const assignedStudentIds = new Set(faculty.assignedStudents.map(s => s.id));
-  const assignedUSNs = new Set(faculty.assignedStudents.map(s => s.regId));
+  // Prioritize explicitly assigned mentees
+  const targetStudents = (faculty.mentees && faculty.mentees.length > 0)
+    ? faculty.mentees
+    : faculty.assignedStudents;
 
-  // Match student attendance records
-  const studentAttendanceMap = new Map<string, { total: number; attended: number }>();
-  faculty.studentAttendanceRecords.forEach(a => {
+  if (targetStudents.length === 0) {
+    return {
+      totalStudents: 0,
+      atRiskCount: 0,
+      attendanceRiskCount: 0,
+      academicRiskCount: 0,
+      highRiskStudents: [],
+      hasData: true
+    };
+  }
+
+  // Combined attendance records
+  const allAttRecords = [
+    ...(faculty.menteeAttendanceRecords || []),
+    ...(faculty.studentAttendanceRecords || [])
+  ];
+
+  const studentAttendanceMap = new Map<string, { total: number; attended: number; subjectCount: number }>();
+  allAttRecords.forEach(a => {
     const key = a.studentId || a.usn;
     if (!key) return;
-    const existing = studentAttendanceMap.get(key) || { total: 0, attended: 0 };
-    existing.total += a.totalClasses;
-    existing.attended += a.attendedClasses;
+    const existing = studentAttendanceMap.get(key) || { total: 0, attended: 0, subjectCount: 0 };
+    existing.total += (a.totalClasses || 0);
+    existing.attended += (a.attendedClasses || 0);
+    existing.subjectCount += 1;
     studentAttendanceMap.set(key, existing);
   });
 
-  // Match marks
+  // Combined marks records
+  const allMarksRecords = [
+    ...(faculty.menteeMarksRecords || []),
+    ...(faculty.studentMarksRecords || [])
+  ];
+
   const studentMarksMap = new Map<string, number[]>();
-  faculty.studentMarksRecords.forEach(m => {
+  allMarksRecords.forEach(m => {
     const key = m.studentId || m.rollNumber;
     if (!key) return;
     const list = studentMarksMap.get(key) || [];
@@ -367,44 +391,46 @@ export function calculateFacultyRisk(context: ScopedAcademicContext): FacultyRis
   let attendanceRiskCount = 0;
   let academicRiskCount = 0;
 
-  faculty.assignedStudents.forEach(stu => {
-    const attData = studentAttendanceMap.get(stu.id) || studentAttendanceMap.get(stu.regId);
-    const marksData = studentMarksMap.get(stu.id) || studentMarksMap.get(stu.regId);
+  targetStudents.forEach(stu => {
+    const attData = studentAttendanceMap.get(stu.id) || (stu.regId ? studentAttendanceMap.get(stu.regId) : undefined);
+    const marksData = studentMarksMap.get(stu.id) || (stu.regId ? studentMarksMap.get(stu.regId) : undefined);
 
-    const attPct = attData && attData.total > 0
-      ? Number(((attData.attended / attData.total) * 100).toFixed(1))
-      : 100;
+    const hasAttendanceData = Boolean(attData && attData.total > 0);
+    const attPct = hasAttendanceData
+      ? Number(((attData!.attended / attData!.total) * 100).toFixed(1))
+      : null;
 
-    const marksAvg = marksData && marksData.length > 0
-      ? Number((marksData.reduce((a, b) => a + b, 0) / marksData.length).toFixed(1))
-      : 75;
+    const hasMarksData = Boolean(marksData && marksData.length > 0);
+    const marksAvg = hasMarksData
+      ? Number((marksData!.reduce((a, b) => a + b, 0) / marksData!.length).toFixed(1))
+      : null;
 
     const reasons: string[] = [];
-    if (attPct < threshold) {
+    if (attPct !== null && attPct < threshold) {
       attendanceRiskCount++;
       reasons.push(`Attendance at ${attPct}% (below ${threshold}%)`);
     }
-    if (marksAvg < 50) {
+    if (marksAvg !== null && marksAvg < 50) {
       academicRiskCount++;
-      reasons.push(`Assessment average at ${marksAvg}% (below 50%)`);
+      reasons.push(`CIA assessment average at ${marksAvg}% (below 50%)`);
     }
 
     if (reasons.length > 0) {
       highRiskStudents.push({
         name: stu.name,
         usn: stu.regId || 'N/A',
-        attendancePct: attPct,
-        marksAvg,
+        attendancePct: attPct !== null ? attPct : 0,
+        marksAvg: marksAvg !== null ? marksAvg : 0,
         reasons
       });
     }
   });
 
-  // Sort by most critical first
+  // Sort by lowest attendance first
   highRiskStudents.sort((a, b) => a.attendancePct - b.attendancePct);
 
   return {
-    totalStudents: faculty.assignedStudents.length,
+    totalStudents: targetStudents.length,
     atRiskCount: highRiskStudents.length,
     attendanceRiskCount,
     academicRiskCount,

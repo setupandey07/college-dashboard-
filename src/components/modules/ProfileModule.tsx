@@ -24,6 +24,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useAcademicData } from '../../context/AcademicDataContext';
 import { UserProfile, Subject } from '../../types';
 import { resolveStudentAttendance, computeAttendanceAggregate } from '../../lib/attendanceCalculations';
+import { sanitizePhoneInput, validatePhoneNumber, handlePhoneKeyDown } from '../../lib/phoneValidation';
 
 export const ProfileModule: React.FC = () => {
   const { currentUser, currentRole, actualRole, isSimulatingRole, updateCurrentUserProfile } = useAuth();
@@ -160,9 +161,44 @@ export const ProfileModule: React.FC = () => {
     setIsSaving(true);
 
     try {
+      // Validate Phone numbers
+      const phoneRes = validatePhoneNumber(phone, 'Contact phone number', true);
+      if (!phoneRes.isValid) {
+        showNotification('error', phoneRes.error || 'A valid contact phone number is required.');
+        setIsSaving(false);
+        return;
+      }
+
+      if (currentUser.role === 'student' && parentPhone.trim()) {
+        const parentRes = validatePhoneNumber(parentPhone, 'Parent / Guardian contact phone', true);
+        if (!parentRes.isValid) {
+          showNotification('error', parentRes.error || 'A valid parent contact phone number is required.');
+          setIsSaving(false);
+          return;
+        }
+      }
+
+      if (emergencyContact.trim()) {
+        const emRes = validatePhoneNumber(emergencyContact, 'Emergency contact phone', false);
+        if (!emRes.isValid) {
+          showNotification('error', emRes.error || 'Invalid emergency contact phone number.');
+          setIsSaving(false);
+          return;
+        }
+      }
+
+      if (officialContact.trim()) {
+        const offRes = validatePhoneNumber(officialContact, 'Official contact phone', false);
+        if (!offRes.isValid) {
+          showNotification('error', offRes.error || 'Invalid official contact phone number.');
+          setIsSaving(false);
+          return;
+        }
+      }
+
       const updatedFields: Partial<UserProfile> = {
         avatar: avatar.trim(),
-        phone: phone.trim(),
+        phone: phoneRes.normalized || phone.trim(),
         dateOfBirth: dateOfBirth || undefined,
         gender: gender || 'prefer_not_to_say',
         address: address.trim(),
@@ -170,13 +206,18 @@ export const ProfileModule: React.FC = () => {
         state: state.trim(),
         pincode: pincode.trim(),
         emergencyContact: emergencyContact.trim()
+          ? (validatePhoneNumber(emergencyContact, 'Emergency', false).normalized || emergencyContact.trim())
+          : ''
       };
 
       if (currentUser.role === 'student') {
+        const normParentPhone = parentPhone.trim()
+          ? (validatePhoneNumber(parentPhone, 'Parent Phone', false).normalized || parentPhone.trim())
+          : '';
         updatedFields.parentName = parentName.trim();
         updatedFields.guardianName = parentName.trim();
-        updatedFields.parentPhone = parentPhone.trim();
-        updatedFields.guardianContact = parentPhone.trim();
+        updatedFields.parentPhone = normParentPhone;
+        updatedFields.guardianContact = normParentPhone;
         updatedFields.admissionYear = admissionYear.trim() ? Number(admissionYear) : 2022;
       } else {
         // Faculty / HOD / Admin
@@ -185,7 +226,9 @@ export const ProfileModule: React.FC = () => {
         if (designation.trim()) updatedFields.designation = designation.trim();
         updatedFields.experience = experience.trim();
         updatedFields.officeRoomNumber = officeRoomNumber.trim();
-        updatedFields.officialContact = officialContact.trim();
+        updatedFields.officialContact = officialContact.trim()
+          ? (validatePhoneNumber(officialContact, 'Official Phone', false).normalized || officialContact.trim())
+          : '';
 
         // 1. Department Mapping (Requirement 2 & 3)
         const matchedDept = departments.find(
@@ -591,7 +634,9 @@ export const ProfileModule: React.FC = () => {
                   placeholder="+91 98765 43210"
                   value={phone}
                   disabled={!isEditing}
-                  onChange={e => setPhone(e.target.value)}
+                  onChange={e => setPhone(sanitizePhoneInput(e.target.value))}
+                  onKeyDown={handlePhoneKeyDown}
+                  maxLength={16}
                   className="w-full p-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white text-slate-800 disabled:opacity-75 disabled:bg-slate-50 font-medium"
                   required
                 />
@@ -693,12 +738,14 @@ export const ProfileModule: React.FC = () => {
                   Emergency Contact
                 </label>
                 <input
-                  type="text"
-                  placeholder="Emergency contact name and phone number (e.g. John Doe, +91-9988776655)"
+                  type="tel"
+                  placeholder="+91 99887 76655"
                   value={emergencyContact}
                   disabled={!isEditing}
-                  onChange={e => setEmergencyContact(e.target.value)}
-                  className="w-full p-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white text-slate-800 disabled:opacity-75 disabled:bg-slate-50"
+                  onChange={e => setEmergencyContact(sanitizePhoneInput(e.target.value))}
+                  onKeyDown={handlePhoneKeyDown}
+                  maxLength={16}
+                  className="w-full p-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white text-slate-800 disabled:opacity-75 disabled:bg-slate-50 font-medium"
                 />
               </div>
             </div>
@@ -742,8 +789,10 @@ export const ProfileModule: React.FC = () => {
                     placeholder="+91 94455 66778"
                     value={parentPhone}
                     disabled={!isEditing}
-                    onChange={e => setParentPhone(e.target.value)}
-                    className="w-full p-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white text-slate-800 disabled:opacity-75 disabled:bg-slate-50"
+                    onChange={e => setParentPhone(sanitizePhoneInput(e.target.value))}
+                    onKeyDown={handlePhoneKeyDown}
+                    maxLength={16}
+                    className="w-full p-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white text-slate-800 disabled:opacity-75 disabled:bg-slate-50 font-medium"
                   />
                 </div>
               </div>
@@ -1029,12 +1078,14 @@ export const ProfileModule: React.FC = () => {
                     Official Intercom / Extension Contact
                   </label>
                   <input
-                    type="text"
-                    placeholder="e.g. Ext. 4022 / +91-94440-12345"
+                    type="tel"
+                    placeholder="e.g. +91 94440 12345"
                     value={officialContact}
                     disabled={!isEditing}
-                    onChange={e => setOfficialContact(e.target.value)}
-                    className="w-full p-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white text-slate-800 disabled:opacity-75 disabled:bg-slate-50"
+                    onChange={e => setOfficialContact(sanitizePhoneInput(e.target.value))}
+                    onKeyDown={handlePhoneKeyDown}
+                    maxLength={16}
+                    className="w-full p-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white text-slate-800 disabled:opacity-75 disabled:bg-slate-50 font-medium"
                   />
                 </div>
               </div>

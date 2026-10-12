@@ -17,6 +17,9 @@ import {
   UserRole,
   AcademicBatch,
   MasterNote,
+  MentorNote,
+  MentorFollowUpStatus,
+  StudentMentorshipProfile,
   AppNotification,
   QueryReply
 } from '../types';
@@ -33,7 +36,9 @@ import {
   subscribeNotifications,
   createNotification as firestoreCreateNotification,
   markNotificationAsRead as firestoreMarkNotificationAsRead,
-  markAllNotificationsAsRead as firestoreMarkAllNotificationsAsRead
+  markAllNotificationsAsRead as firestoreMarkAllNotificationsAsRead,
+  deleteNotification as firestoreDeleteNotification,
+  clearAllNotifications as firestoreClearAllNotifications
 } from '../services/firestore';
 import { StudentRecord, subscribeStudents, saveStudent as firestoreSaveStudent } from '../services/firestore/students';
 import {
@@ -92,7 +97,13 @@ import {
   deleteBatch as firestoreDeleteBatch,
   subscribeNotes,
   saveNote as firestoreSaveNote,
-  deleteNote as firestoreDeleteNote
+  deleteNote as firestoreDeleteNote,
+  subscribeMentorNotes,
+  saveMentorNote as firestoreSaveMentorNote,
+  deleteMentorNote as firestoreDeleteMentorNote,
+  updateMentorFollowUpStatus as firestoreUpdateMentorFollowUpStatus,
+  assignStudentMentor as firestoreAssignStudentMentor,
+  saveStudentMentorshipProfile as firestoreSaveStudentMentorshipProfile
 } from '../services/firestore';
 import { testConnection } from '../lib/firebase';
 import { assertSubjectOperationAuthorized } from '../lib/subjectSecurity';
@@ -138,6 +149,7 @@ export interface AcademicDataContextType {
   students: StudentRecord[];
   batches: AcademicBatch[];
   notes: MasterNote[];
+  mentorNotes: MentorNote[];
   timetables: ClassTimetable[];
   notifications: AppNotification[];
   unreadNotificationCount: number;
@@ -178,6 +190,8 @@ export interface AcademicDataContextType {
   updateQueryStatus: (queryId: string, status: 'open' | 'in_progress' | 'resolved', actorName?: string) => Promise<void>;
   markNotificationRead: (notificationId: string) => Promise<void>;
   markAllNotificationsRead: () => Promise<void>;
+  deleteNotification: (notificationId: string) => Promise<void>;
+  clearAllNotifications: () => Promise<void>;
   sendPrivateNotification: (params: Omit<AppNotification, 'id' | 'createdAt'>) => Promise<void>;
   submitInnovationProject: (project: Omit<InnovationProject, 'id' | 'status' | 'submittedDate'>) => Promise<void>;
   updateProjectStatus: (projectId: string, status: InnovationProject['status'], fundingAmount?: string) => Promise<void>;
@@ -205,6 +219,11 @@ export interface AcademicDataContextType {
   createNote: (note: Omit<MasterNote, 'id'>) => Promise<MasterNote>;
   updateNote: (noteId: string, data: Partial<MasterNote>) => Promise<void>;
   deleteNote: (noteId: string) => Promise<void>;
+  createMentorNote: (note: Omit<MentorNote, 'id' | 'createdAt'>) => Promise<MentorNote>;
+  deleteMentorNote: (noteId: string) => Promise<void>;
+  updateMentorFollowUpStatus: (noteId: string, status: MentorFollowUpStatus) => Promise<void>;
+  assignStudentMentor: (studentId: string, mentor: { id: string; name: string; email?: string; department?: string }) => Promise<void>;
+  saveStudentMentorshipProfile: (studentId: string, profile: StudentMentorshipProfile) => Promise<void>;
   purgeDemoUsers: () => Promise<void>;
   purgeAllDemoData: () => Promise<{ success: boolean; purgedTotal: number }>;
   assignFacultySubjects: (facultyUserId: string, subjectIds: string[]) => Promise<void>;
@@ -230,6 +249,7 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const [students, setStudents] = useState<StudentRecord[]>([]);
   const [batches, setBatches] = useState<AcademicBatch[]>([]);
   const [notes, setNotes] = useState<MasterNote[]>([]);
+  const [mentorNotes, setMentorNotes] = useState<MentorNote[]>([]);
   const [timetables, setTimetables] = useState<ClassTimetable[]>([]);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
 
@@ -494,6 +514,7 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
   useEffect(() => {
     setQueries([]);
     setNotifications([]);
+    setMentorNotes([]);
     setLoadingState((prev) => (prev.queries ? prev : { ...prev, queries: true }));
 
     if (authState !== 'AUTHORIZED' || !currentUser || !currentUser.id) {
@@ -503,6 +524,7 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
     let isCancelled = false;
     let unsubQueries: (() => void) | null = null;
     let unsubNotifs: (() => void) | null = null;
+    let unsubMentorNotes: (() => void) | null = null;
 
     try {
       unsubQueries = subscribeQueries(
@@ -535,8 +557,25 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
           console.warn('[AcademicDataProvider] Notifications subscription notice:', err.message);
         }
       );
+
+      // Scoped mentor notes subscription (Student gets empty, Faculty gets assigned, HOD gets dept, Admin gets all)
+      unsubMentorNotes = subscribeMentorNotes(
+        {
+          role: currentRole,
+          userId: currentUser.id,
+          departmentCode: currentUser.departmentCode || currentUser.department
+        },
+        (data) => {
+          if (!isCancelled) {
+            setMentorNotes(data || []);
+          }
+        },
+        (err) => {
+          console.warn('[AcademicDataProvider] Mentor notes subscription notice:', err.message);
+        }
+      );
     } catch (e) {
-      console.warn('Failed to start query/notification subscription:', e);
+      console.warn('Failed to start query/notification/mentor notes subscription:', e);
       setLoadingState((prev) => (prev.queries ? { ...prev, queries: false } : prev));
     }
 
@@ -547,6 +586,9 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
       }
       if (unsubNotifs) {
         try { unsubNotifs(); } catch (_) {}
+      }
+      if (unsubMentorNotes) {
+        try { unsubMentorNotes(); } catch (_) {}
       }
     };
   }, [authState, currentUser?.id, currentUser?.departmentCode, currentRole, actualRole]);
@@ -1385,6 +1427,24 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
     try {
       await firestoreUpdateQueryStatus(queryId, status, actorName);
+
+      // Notify the query creator about the status update
+      if (targetQuery) {
+        const creatorId = targetQuery.createdByUserId || targetQuery.studentId || targetQuery.createdBy;
+        if (creatorId && creatorId !== currentUser?.id) {
+          firestoreCreateNotification({
+            recipientUserId: creatorId,
+            senderUserId: currentUser?.id || '',
+            senderName: actorName || currentUser?.name || 'Academic Authority',
+            title: `Query ${status === 'resolved' ? 'Resolved' : 'Updated'}: ${targetQuery.title}`,
+            message: `Your inquiry has been updated to "${status.replace('_', ' ').toUpperCase()}".`,
+            type: status === 'resolved' ? 'success' : 'info',
+            linkTab: 'queries',
+            relatedEntity: 'query',
+            relatedEntityId: queryId
+          }).catch(err => console.warn('Query status notification notice:', err));
+        }
+      }
     } catch (e) {
       console.error('Error updating query status in Firestore:', e);
     }
@@ -1407,6 +1467,26 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
         await firestoreMarkAllNotificationsAsRead(currentUser.id);
       } catch (e) {
         console.error('Error marking all notifications read in Firestore:', e);
+      }
+    }
+  };
+
+  const deleteNotification = async (notificationId: string) => {
+    setNotifications(prev => prev.filter(n => n.id !== notificationId));
+    try {
+      await firestoreDeleteNotification(notificationId);
+    } catch (e) {
+      console.error('Error deleting notification in Firestore:', e);
+    }
+  };
+
+  const clearAllNotifications = async () => {
+    setNotifications([]);
+    if (currentUser?.id) {
+      try {
+        await firestoreClearAllNotifications(currentUser.id);
+      } catch (e) {
+        console.error('Error clearing notifications in Firestore:', e);
       }
     }
   };
@@ -1474,6 +1554,46 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
     try {
       await firestoreCreateAnnouncement(newAnc);
+
+      // If urgent circular, broadcast high-priority notification to all target audience accounts (excluding the author)
+      if (newAnc.category === 'urgent') {
+        const targetUsers = users.filter(u => {
+          // Never notify the author in their own account
+          if (currentUser && u.id === currentUser.id) return false;
+          if (newAnc.authorId && u.id === newAnc.authorId) return false;
+          if (newAnc.authorName && u.name && u.name.trim().toLowerCase() === newAnc.authorName.trim().toLowerCase()) return false;
+
+          // Audience check
+          if (newAnc.targetAudience && newAnc.targetAudience !== 'all') {
+            if (newAnc.targetAudience === 'faculty' && u.role !== 'faculty' && u.role !== 'hod') return false;
+            if (newAnc.targetAudience === 'students' && u.role !== 'student') return false;
+            if (newAnc.targetAudience === 'lab' && u.role !== 'lab_assistant') return false;
+          }
+
+          // Department check
+          if (newAnc.department && newAnc.department !== 'All Departments') {
+            const uDept = (u.departmentCode || u.department || '').trim().toUpperCase();
+            const ancDept = newAnc.department.trim().toUpperCase();
+            if (uDept !== ancDept && !uDept.includes(ancDept)) return false;
+          }
+
+          return true;
+        });
+
+        targetUsers.forEach(u => {
+          firestoreCreateNotification({
+            recipientUserId: u.id,
+            senderUserId: currentUser?.id || newAnc.authorId || '',
+            senderName: newAnc.authorName,
+            title: `🚨 URGENT CIRCULAR: ${newAnc.title}`,
+            message: `${newAnc.content.slice(0, 110)}${newAnc.content.length > 110 ? '...' : ''}`,
+            type: 'alert',
+            linkTab: 'announcements',
+            relatedEntity: 'announcement',
+            relatedEntityId: newAnc.id
+          }).catch(err => console.warn('[createAnnouncement] Urgent notification broadcast notice:', err));
+        });
+      }
     } catch (e) {
       console.error('Error creating announcement in Firestore:', e);
     }
@@ -1780,6 +1900,101 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   };
 
+  // Mentor Notes CRUD & Follow-up Management
+  const createMentorNote = async (noteData: Omit<MentorNote, 'id' | 'createdAt'>): Promise<MentorNote> => {
+    const newNote: MentorNote = {
+      ...noteData,
+      id: `mnote-${Date.now()}`,
+      createdAt: new Date().toISOString()
+    };
+    setMentorNotes(prev => [newNote, ...prev]);
+    try {
+      await firestoreSaveMentorNote(newNote, currentUser?.name || 'Faculty Mentor', currentRole);
+      return newNote;
+    } catch (e) {
+      console.error('Error saving mentor note:', e);
+      return newNote;
+    }
+  };
+
+  const deleteMentorNote = async (noteId: string) => {
+    setMentorNotes(prev => prev.filter(n => n.id !== noteId));
+    try {
+      await firestoreDeleteMentorNote(noteId, currentUser?.name || 'Faculty Mentor', currentRole);
+    } catch (e) {
+      console.error('Error deleting mentor note:', e);
+    }
+  };
+
+  const updateMentorFollowUpStatus = async (noteId: string, status: MentorFollowUpStatus) => {
+    setMentorNotes(prev => prev.map(n => (n.id === noteId ? { ...n, status } : n)));
+    try {
+      await firestoreUpdateMentorFollowUpStatus(noteId, status, currentUser?.name || 'Faculty Mentor', currentRole);
+    } catch (e) {
+      console.error('Error updating mentor follow-up status:', e);
+    }
+  };
+
+  const assignStudentMentor = async (
+    studentId: string,
+    mentor: { id: string; name: string; email?: string; department?: string }
+  ) => {
+    setUsers(prev =>
+      prev.map(u =>
+        u.id === studentId
+          ? {
+              ...u,
+              mentorId: mentor.id,
+              mentorName: mentor.name,
+              mentorEmail: mentor.email,
+              mentorDepartment: mentor.department,
+              mentorAssignedAt: new Date().toISOString()
+            }
+          : u
+      )
+    );
+    try {
+      await firestoreAssignStudentMentor(studentId, mentor, currentUser?.name || 'Academic Administrator', currentRole);
+    } catch (e) {
+      console.error('Error assigning mentor:', e);
+    }
+  };
+
+  const saveStudentMentorshipProfile = async (
+    studentId: string,
+    profile: StudentMentorshipProfile
+  ) => {
+    const cleanProfile: StudentMentorshipProfile = {
+      ...profile,
+      studentId,
+      isOnboardingComplete: true,
+      updatedAt: new Date().toISOString()
+    };
+
+    setUsers(prev =>
+      prev.map(u =>
+        u.id === studentId
+          ? {
+              ...u,
+              mentorshipProfile: cleanProfile
+            }
+          : u
+      )
+    );
+
+    if (currentUser && currentUser.id === studentId) {
+      updateCurrentUserProfile({
+        mentorshipProfile: cleanProfile
+      }).catch(err => console.warn('Failed to update current user mentorship profile:', err));
+    }
+
+    try {
+      await firestoreSaveStudentMentorshipProfile(studentId, cleanProfile, currentUser?.name || 'Student');
+    } catch (e) {
+      console.error('Error saving student mentorship profile:', e);
+    }
+  };
+
   const deleteAssessmentRecord = async (assessmentId: string) => {
     try {
       await firestoreDeleteAssessmentRecord(assessmentId);
@@ -1864,6 +2079,7 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
         students,
         batches,
         notes,
+        mentorNotes,
         timetables,
         notifications,
         unreadNotificationCount,
@@ -1885,6 +2101,8 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
         updateQueryStatus,
         markNotificationRead,
         markAllNotificationsRead,
+        deleteNotification,
+        clearAllNotifications,
         sendPrivateNotification,
         submitInnovationProject,
         updateProjectStatus,
@@ -1913,6 +2131,11 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
         createNote,
         updateNote,
         deleteNote,
+        createMentorNote,
+        deleteMentorNote,
+        updateMentorFollowUpStatus,
+        assignStudentMentor,
+        saveStudentMentorshipProfile,
         purgeDemoUsers,
         purgeAllDemoData,
         assignFacultySubjects

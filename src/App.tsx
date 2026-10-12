@@ -34,6 +34,7 @@ import { ProfileModule } from './components/modules/ProfileModule';
 import { FloatingStudyCompanion } from './components/companion/FloatingStudyCompanion';
 import { ClassroomsModule } from './components/modules/ClassroomsModule';
 import { MentorInsightModule } from './components/modules/MentorInsightModule';
+import { UrgentNoticeModal } from './components/common/UrgentNoticeModal';
 
 const AppContent: React.FC = () => {
   const { authState, currentRole, actualRole, currentUser } = useAuth();
@@ -236,6 +237,7 @@ const AppContent: React.FC = () => {
         {/* Institutional Header */}
         <Header
           currentTab={currentTab}
+          onSelectTab={setCurrentTab}
           onOpenAiAssistant={() => window.dispatchEvent(new Event('open-study-companion'))}
           onNavigateToProfile={() => setCurrentTab('profile')}
           onOpenMobileMenu={() => setIsMobileMenuOpen(true)}
@@ -250,6 +252,9 @@ const AppContent: React.FC = () => {
 
       {/* Floating AI Study Companion (Bottom-Right) */}
       <FloatingStudyCompanion />
+
+      {/* Urgent Circular Pop-up Modal for other users */}
+      <UrgentNoticeModal onNavigateToAnnouncements={() => setCurrentTab('announcements')} />
     </div>
   );
 };
