@@ -1,0 +1,78 @@
+# Environment and Secrets
+.env
+.env.local
+.env.development
+.env.production
+.env.*.local
+!.env.example
+*.pem
+*.key
+*.crt
+*serviceAccount*.json
+*service-account*.json
+*credentials*.json
+
+# Python Virtual Environments & Caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Node Dependencies & Logs
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Build Outputs & Artifacts
+dist/
+build/
+out/
+coverage/
+
+# Logs
+*.log
+logs/
+
+# Model Weight Files (exclude unless explicitly approved)
+face-engine/models/*
+!face-engine/models/.gitkeep
+!face-engine/models/README.md
+*.onnx
+*.pt
+*.pth
+*.pb
+*.h5
+*.tflite
+*.weights
+*.bin
+*.safetensors
+*.ckpt
+*.pkl
+
+# Temporary Biometric Images, Raw Student Face Photographs & Embeddings
+storage/*
+!storage/.gitkeep
+*.jpg
+*.jpeg
+*.png
+*.bmp
+*.webp
+*.tiff
+*.npy
+*.npz
+*.faiss
+*.index
+*.vec
+*.emb
+
+# Generated Reports & Evaluation Dumps
+reports/*
+!reports/.gitkeep
+!reports/*.md
