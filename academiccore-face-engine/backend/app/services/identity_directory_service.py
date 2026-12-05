@@ -182,18 +182,35 @@ class FirestoreIdentityDirectory:
 
         staff_uids: set[str] = set()
         student_users_by_uid: dict[str, dict[str, Any]] = {}
+        student_users_by_roll: dict[str, tuple[str, dict[str, Any]]] = {}
+        student_users_by_email: dict[str, tuple[str, dict[str, Any]]] = {}
         for doc in user_docs:
             data = doc.to_dict() if callable(getattr(doc, "to_dict", None)) else {}
             if not isinstance(data, dict):
                 continue
-            uid = _clean_text(data.get("id")) or _clean_text(getattr(doc, "id", None))
+            doc_id = _clean_text(getattr(doc, "id", None))
+            uid = _clean_text(data.get("uid")) or _clean_text(data.get("id")) or doc_id
             if not uid:
                 continue
             role = _clean_text(data.get("role")).lower()
             if role and role != "student":
                 staff_uids.add(uid)
+                if doc_id:
+                    staff_uids.add(doc_id)
             elif role == "student":
                 student_users_by_uid[uid] = data
+                if doc_id and doc_id not in student_users_by_uid:
+                    student_users_by_uid[doc_id] = data
+                u_roll = (
+                    _clean_text(data.get("regId")).upper()
+                    or _clean_text(data.get("rollNumber")).upper()
+                    or _clean_text(data.get("registrationNumber")).upper()
+                )
+                if u_roll and u_roll not in student_users_by_roll:
+                    student_users_by_roll[u_roll] = (uid, data)
+                u_email = _clean_text(data.get("email")).lower()
+                if u_email and u_email not in student_users_by_email:
+                    student_users_by_email[u_email] = (uid, data)
 
         canonical: dict[str, TrustedStudentIdentity] = {}
         uid_index: dict[str, TrustedStudentIdentity] = {}
@@ -224,8 +241,26 @@ class FirestoreIdentityDirectory:
             if linked_uid in staff_uids or st_doc_id in staff_uids:
                 continue
 
-            linked_user = student_users_by_uid.get(linked_uid) or student_users_by_uid.get(st_doc_id) or {}
-            firebase_uid = linked_uid or (st_doc_id if st_doc_id in student_users_by_uid else None)
+            raw_roll = (
+                _clean_text(data.get("rollNumber")).upper()
+                or _clean_text(data.get("registrationNumber")).upper()
+            )
+            raw_email = _clean_text(data.get("email")).lower()
+            linked_user = student_users_by_uid.get(linked_uid) or student_users_by_uid.get(st_doc_id)
+            firebase_uid = (
+                _clean_text(linked_user.get("uid")) or linked_uid
+                if linked_user
+                else linked_uid
+            ) or (st_doc_id if st_doc_id in student_users_by_uid else None)
+            if not firebase_uid and raw_roll and raw_roll in student_users_by_roll:
+                matched_uid, matched_user = student_users_by_roll[raw_roll]
+                firebase_uid = matched_uid
+                linked_user = matched_user
+            if not firebase_uid and raw_email and raw_email in student_users_by_email:
+                matched_uid, matched_user = student_users_by_email[raw_email]
+                firebase_uid = matched_uid
+                linked_user = matched_user
+            linked_user = linked_user or {}
 
             status_raw = (
                 _clean_text(data.get("status"))
@@ -247,9 +282,9 @@ class FirestoreIdentityDirectory:
             )
             department_id = normalize_department_code(
                 data.get("departmentCode")
+                or linked_user.get("departmentCode")
                 or data.get("department")
                 or data.get("departmentId")
-                or linked_user.get("departmentCode")
                 or linked_user.get("department")
             )
             section_id = normalize_section_code(
@@ -408,12 +443,13 @@ def filter_section_identities(
         if normalize_section_code(ident.section_id) != norm_sec:
             continue
         if semester is not None:
-            if ident.semester is not None:
-                if ident.semester != semester:
+            expected_year = (semester + 1) // 2
+            academic_year = ident.year if (ident.year is not None and 1 <= ident.year <= 6) else None
+            if academic_year is not None:
+                if academic_year != expected_year and ident.semester != semester:
                     continue
-            elif ident.year is not None:
-                expected_year = (semester + 1) // 2
-                if ident.year != expected_year:
+            elif ident.semester is not None:
+                if ident.semester != semester and ((ident.semester + 1) // 2) != expected_year:
                     continue
             else:
                 continue

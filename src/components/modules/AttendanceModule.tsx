@@ -143,7 +143,9 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({ initialTab }
   const [aiAssistReviewState, setAiAssistReviewState] = useState<{
     reconciliation: AttendanceReconciliationResult | null;
     ambiguousResultsReviewed: boolean;
-  }>({ reconciliation: null, ambiguousResultsReviewed: false });
+    suggestionsApplied?: boolean;
+    facultyAiApproved?: boolean;
+  }>({ reconciliation: null, ambiguousResultsReviewed: false, suggestionsApplied: false, facultyAiApproved: false });
 
   // LIVE DEVICE CAMERA STATE (Requirement 4)
   const [isCameraModalOpen, setIsCameraModalOpen] = useState(false);
@@ -797,7 +799,12 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({ initialTab }
   );
 
   const handleAssistStateChange = useCallback(
-    (state: { reconciliation: AttendanceReconciliationResult | null; ambiguousResultsReviewed: boolean }) => {
+    (state: {
+      reconciliation: AttendanceReconciliationResult | null;
+      ambiguousResultsReviewed: boolean;
+      suggestionsApplied?: boolean;
+      facultyAiApproved?: boolean;
+    }) => {
       setAiAssistReviewState(state);
     },
     []
@@ -996,6 +1003,27 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({ initialTab }
       showNotification(
         'error',
         'Mandatory Evidence Required: You must capture classroom photo evidence before submitting attendance.'
+      );
+      return;
+    }
+
+    // 2B. Enforce explicit faculty permission/approval when AI suggestions were applied or ambiguous faces remain
+    if (
+      aiAssistReviewState.reconciliation &&
+      aiAssistReviewState.reconciliation.unresolvedAmbiguousCount > 0 &&
+      !aiAssistReviewState.ambiguousResultsReviewed
+    ) {
+      showNotification(
+        'error',
+        'Please review and confirm all uncertain or blocked AI face detections before submitting attendance.'
+      );
+      return;
+    }
+
+    if (aiAssistReviewState.suggestionsApplied && !aiAssistReviewState.facultyAiApproved) {
+      showNotification(
+        'error',
+        'Faculty Permission Required: Please check the AI attendance approval confirmation box before committing.'
       );
       return;
     }
@@ -2255,6 +2283,11 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({ initialTab }
                     Review uncertain AI detections before committing
                   </span>
                 )}
+                {Boolean(aiAssistReviewState.suggestionsApplied && !aiAssistReviewState.facultyAiApproved) && (
+                  <span className="text-[11px] font-medium text-emerald-800">
+                    Confirm faculty approval checkbox above to submit
+                  </span>
+                )}
                 <button
                   type="submit"
                   disabled={
@@ -2263,7 +2296,8 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({ initialTab }
                       aiAssistReviewState.reconciliation &&
                         aiAssistReviewState.reconciliation.unresolvedAmbiguousCount > 0 &&
                         !aiAssistReviewState.ambiguousResultsReviewed
-                    )
+                    ) ||
+                    Boolean(aiAssistReviewState.suggestionsApplied && !aiAssistReviewState.facultyAiApproved)
                   }
                   className="px-5 py-2 rounded-md text-xs font-bold bg-[#0F172A] hover:bg-slate-800 text-white shadow-xs transition-colors cursor-pointer disabled:opacity-50"
                 >

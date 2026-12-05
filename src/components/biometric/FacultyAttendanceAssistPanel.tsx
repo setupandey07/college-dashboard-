@@ -59,6 +59,8 @@ export interface FacultyAttendanceAssistPanelProps {
   onAnalysisStateChange?: (state: {
     reconciliation: AttendanceReconciliationResult | null;
     ambiguousResultsReviewed: boolean;
+    suggestionsApplied?: boolean;
+    facultyAiApproved?: boolean;
   }) => void;
   client?: AcademicCoreFaceEngineClient;
   initialSnapshot?: FacultyAssistInitialSnapshot;
@@ -146,6 +148,7 @@ export const FacultyAttendanceAssistPanel: React.FC<FacultyAttendanceAssistPanel
     initialSnapshot?.ambiguousResultsReviewed ?? false
   );
   const [suggestionsApplied, setSuggestionsApplied] = useState<boolean>(false);
+  const [facultyAiApproved, setFacultyAiApproved] = useState<boolean>(false);
 
   const isMountedRef = useRef<boolean>(true);
   const sessionKeyRef = useRef<string>(sessionKey);
@@ -190,8 +193,10 @@ export const FacultyAttendanceAssistPanel: React.FC<FacultyAttendanceAssistPanel
     onAnalysisStateChange?.({
       reconciliation,
       ambiguousResultsReviewed,
+      suggestionsApplied,
+      facultyAiApproved,
     });
-  }, [reconciliation, ambiguousResultsReviewed, onAnalysisStateChange]);
+  }, [reconciliation, ambiguousResultsReviewed, suggestionsApplied, facultyAiApproved, onAnalysisStateChange]);
 
   // Invalidate stale AI analysis results & abort any in-flight analysis when subject, section, date, or photo changes
   useEffect(() => {
@@ -203,6 +208,7 @@ export const FacultyAttendanceAssistPanel: React.FC<FacultyAttendanceAssistPanel
     setErrorMessage(null);
     setAmbiguousResultsReviewed(false);
     setSuggestionsApplied(false);
+    setFacultyAiApproved(false);
   }, [sessionKey]);
 
   const fetchRosterReadiness = useCallback(async () => {
@@ -274,6 +280,7 @@ export const FacultyAttendanceAssistPanel: React.FC<FacultyAttendanceAssistPanel
     setErrorMessage(null);
     setAmbiguousResultsReviewed(false);
     setSuggestionsApplied(false);
+    setFacultyAiApproved(false);
 
     const outcome = await runGuardedPhotoAnalysis({
       client,
@@ -293,20 +300,36 @@ export const FacultyAttendanceAssistPanel: React.FC<FacultyAttendanceAssistPanel
 
     if (outcome.status === 'COMPLETED') {
       setAnalysis(outcome.analysis);
+      // Immediately populate the UI draft (>=70% Present, <70% or unmatched Absent) without submitting.
+      // Faculty consent checkbox remains unchecked so commit stays strictly blocked until approved.
+      if (roster.length > 0) {
+        const draft = reconcileFaceAnalysisWithRoster({
+          roster,
+          analysis: outcome.analysis,
+          applySafeSuggestions: true,
+          markUnmatchedAbsent: true,
+          manuallyReviewedStudentIds,
+        });
+        setSuggestionsApplied(true);
+        setFacultyAiApproved(false);
+        onApplyAiRosterUpdate(draft.updatedRoster, draft);
+      }
     } else if (outcome.status === 'ERROR') {
       setErrorMessage(outcome.errorMessage);
     }
   };
 
   const handleApplySafeSuggestions = () => {
-    if (!analysis || !reconciliation || reconciliation.matchedStudentIds.length === 0) return;
+    if (!analysis || !reconciliation || roster.length === 0) return;
     const applied = reconcileFaceAnalysisWithRoster({
       roster,
       analysis,
       applySafeSuggestions: true,
+      markUnmatchedAbsent: true,
       manuallyReviewedStudentIds,
     });
     setSuggestionsApplied(true);
+    setFacultyAiApproved(false);
     onApplyAiRosterUpdate(applied.updatedRoster, applied);
   };
 
@@ -525,10 +548,10 @@ export const FacultyAttendanceAssistPanel: React.FC<FacultyAttendanceAssistPanel
                   <button
                     type="button"
                     onClick={handleApplySafeSuggestions}
-                    disabled={reconciliation.matchedStudentIds.length === 0}
+                    disabled={roster.length === 0}
                     className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
                   >
-                    Apply Safe Match Suggestions ({reconciliation.matchedStudentIds.length})
+                    Apply Safe Match Suggestions ({reconciliation.matchedStudentIds.length}) — ≥70% Present, Rest Absent
                   </button>
                 </div>
               </div>
@@ -569,7 +592,9 @@ export const FacultyAttendanceAssistPanel: React.FC<FacultyAttendanceAssistPanel
                         )}
                         {isBlocked && (
                           <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-50 text-amber-800 border border-amber-200">
-                            Blocked: {matchInfo.decision.replace('BLOCKED_', '').replace(/_/g, ' ')}
+                            {matchInfo.decision === 'BLOCKED_LOW_CONFIDENCE'
+                              ? `Below 70% (${matchInfo.similarityScore !== null ? Math.round(matchInfo.similarityScore * 100) : 0}%) — Absent`
+                              : `Blocked: ${matchInfo.decision.replace('BLOCKED_', '').replace(/_/g, ' ')}`}
                           </span>
                         )}
                         <span className="text-[10px] text-slate-500">
@@ -610,6 +635,20 @@ export const FacultyAttendanceAssistPanel: React.FC<FacultyAttendanceAssistPanel
                 })}
               </div>
             </div>
+
+            {suggestionsApplied && (
+              <label className="flex items-start gap-2 p-2.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-950 text-[11px] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={facultyAiApproved}
+                  onChange={(e) => setFacultyAiApproved(e.target.checked)}
+                  className="mt-0.5 rounded border-emerald-400 text-emerald-600"
+                />
+                <span>
+                  <strong>Faculty Permission Required:</strong> I have reviewed the AI attendance draft (≥70% Present, rest Absent) and approve committing this attendance to student records.
+                </span>
+              </label>
+            )}
 
             {reconciliation.unresolvedAmbiguousCount > 0 && (
               <label className="flex items-start gap-2 p-2.5 rounded-md bg-amber-50 border border-amber-200 text-amber-900 text-[11px] cursor-pointer">

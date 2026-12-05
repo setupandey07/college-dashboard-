@@ -397,7 +397,11 @@ class AttendanceRosterService:
 
         # Section-level faculty assignment verification directly on the authoritative Firestore subject
         if user.role in ("FACULTY", "LAB_ASSISTANT"):
-            if norm_sec in section_faculty_map and section_faculty_map[norm_sec] != user.user_id:
+            candidate_faculty_ids = {user.user_id}
+            if user.profile_doc_id:
+                candidate_faculty_ids.add(user.profile_doc_id)
+
+            if norm_sec in section_faculty_map and section_faculty_map[norm_sec] not in candidate_faculty_ids:
                 emit_security_audit_event(
                     event_type="AUTHZ_DENIED",
                     outcome="DENIED",
@@ -417,7 +421,7 @@ class AttendanceRosterService:
             primary_faculty_id = _clean_str(sub_data.get("facultyId"))
             subj_keys = {k.upper() for k in (doc_id, canonical_sub_id, canonical_sub_code) if k}
             user_subjs = {s.upper() for s in user.assigned_subject_ids if s}
-            if primary_faculty_id and primary_faculty_id != user.user_id and norm_sec not in section_faculty_map:
+            if primary_faculty_id and primary_faculty_id not in candidate_faculty_ids and norm_sec not in section_faculty_map:
                 if not (subj_keys & user_subjs):
                     raise AppError(
                         "You are not assigned to this subject.",

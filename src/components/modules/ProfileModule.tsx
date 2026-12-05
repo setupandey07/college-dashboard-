@@ -1070,6 +1070,15 @@ export const ProfileModule: React.FC = () => {
           </div>
         </div>
 
+        {/* Section 2B: Student Face Enrollment & Biometric Consent (real students only) */}
+        {isRealStudent && !isSimulatingRole && (
+          <StudentFaceEnrollmentPanel
+            isRealStudent={isRealStudent}
+            isSimulatingRole={isSimulatingRole}
+            currentUser={currentUser}
+          />
+        )}
+
         {/* Section 3: Role-Specific Academic Information */}
         {isStudent && (
           <div className="bg-white rounded-lg border border-[#E2E8F0] shadow-2xs overflow-hidden">

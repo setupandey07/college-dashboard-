@@ -730,3 +730,108 @@ test('17. API client handles auth failure, unsafe backend flags, and non-retryin
   );
   assert.equal(fetchCalls, 1);
 });
+
+test('18. >=70% match marks Present, <70% (69%) and unmatched mark Absent while preserving manual overrides', () => {
+  const roster: StudentAttendanceStatus[] = [
+    { studentId: 'uid_stu_1', studentName: 'Aarav Sharma', usn: '22CS101', status: 'absent' },
+    { studentId: 'uid_stu_2', studentName: 'Diya Verma', usn: '22CS102', status: 'present' },
+    { studentId: 'uid_stu_3', studentName: 'Rohan Nair', usn: '22CS103', status: 'present' },
+    { studentId: 'uid_stu_4', studentName: 'Priya Singh', usn: '22CS104', status: 'present' },
+  ];
+
+  const analysis = makeAnalysisDto({
+    matched_student_ids: ['uid_stu_1', 'uid_stu_2'],
+    roster: [
+      makeRosterStudentDto({ student_id: 'uid_stu_1', roll_number: '22CS101' }),
+      makeRosterStudentDto({ student_id: 'uid_stu_2', student_doc_id: 'st_doc_2', roll_number: '22CS102' }),
+      makeRosterStudentDto({ student_id: 'uid_stu_3', student_doc_id: 'st_doc_3', roll_number: '22CS103', biometric_status: 'NOT_ENROLLED', consent_status: 'NONE', eligible_for_matching: false }),
+      makeRosterStudentDto({ student_id: 'uid_stu_4', student_doc_id: 'st_doc_4', roll_number: '22CS104', biometric_status: 'NOT_ENROLLED', consent_status: 'NONE', eligible_for_matching: false }),
+    ],
+    faces: [
+      // Exactly 70% -> MATCHED_SAFE -> Present
+      makeFaceDto({
+        face_index: 0,
+        candidate_student_id: 'uid_stu_1',
+        candidate_student_doc_id: 'st_doc_1',
+        candidate_roll_number: '22CS101',
+        similarity_score: 0.70,
+      }),
+      // 69% -> below 70% threshold -> BLOCKED_LOW_CONFIDENCE -> Absent
+      makeFaceDto({
+        face_index: 1,
+        candidate_student_id: 'uid_stu_2',
+        candidate_student_doc_id: 'st_doc_2',
+        candidate_roll_number: '22CS102',
+        similarity_score: 0.69,
+      }),
+    ],
+  });
+
+  // Preview mode (applySafeSuggestions: false) NEVER mutates roster
+  const preview = reconcileFaceAnalysisWithRoster({
+    roster,
+    analysis,
+    applySafeSuggestions: false,
+    markUnmatchedAbsent: true,
+  });
+  assert.equal(preview.updatedRoster[0].status, 'absent');
+  assert.equal(preview.updatedRoster[1].status, 'present');
+  assert.equal(preview.matchesByStudentId['uid_stu_1'].decision, 'MATCHED_SAFE');
+  assert.equal(preview.matchesByStudentId['uid_stu_2'].decision, 'BLOCKED_LOW_CONFIDENCE');
+
+  // Faculty clicks Apply AI Suggestions (with uid_stu_4 manually overridden as present)
+  const applied = reconcileFaceAnalysisWithRoster({
+    roster,
+    analysis,
+    applySafeSuggestions: true,
+    markUnmatchedAbsent: true,
+    manuallyReviewedStudentIds: new Set(['uid_stu_4']),
+  });
+  assert.equal(applied.updatedRoster[0].status, 'present'); // 70% -> Present
+  assert.equal(applied.updatedRoster[1].status, 'absent');  // 69% -> Absent
+  assert.equal(applied.updatedRoster[2].status, 'absent');  // Unmatched -> Absent
+  assert.equal(applied.updatedRoster[3].status, 'present'); // Manual override preserved
+});
+
+test('19. Commit validation blocks submission after AI apply until faculty explicitly approves', () => {
+  const reconciliation = reconcileFaceAnalysisWithRoster({
+    roster: makeRoster(),
+    analysis: makeAnalysisDto(),
+    applySafeSuggestions: true,
+    markUnmatchedAbsent: true,
+  });
+
+  const unapproved = validateAttendanceCommitReadiness({
+    currentUser: makeFacultyProfile(),
+    actualRole: 'faculty',
+    currentRole: 'faculty',
+    isSimulatingRole: false,
+    selectedSubjectId: 'sub_cs501',
+    selectedSection: 'Section A',
+    subjects: makeSubjectList(),
+    roster: reconciliation.updatedRoster,
+    classPhoto: VALID_IMAGE_DATA_URL,
+    reconciliation,
+    aiSuggestionsApplied: true,
+    facultyAiApproved: false,
+  });
+  assert.equal(unapproved.valid, false);
+  assert.equal(unapproved.reasonCode, 'AI_APPROVAL_REQUIRED');
+
+  const approved = validateAttendanceCommitReadiness({
+    currentUser: makeFacultyProfile(),
+    actualRole: 'faculty',
+    currentRole: 'faculty',
+    isSimulatingRole: false,
+    selectedSubjectId: 'sub_cs501',
+    selectedSection: 'Section A',
+    subjects: makeSubjectList(),
+    roster: reconciliation.updatedRoster,
+    classPhoto: VALID_IMAGE_DATA_URL,
+    reconciliation,
+    aiSuggestionsApplied: true,
+    facultyAiApproved: true,
+  });
+  assert.equal(approved.valid, true);
+  assert.equal(approved.reasonCode, 'OK');
+});

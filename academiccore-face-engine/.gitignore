@@ -10,6 +10,7 @@
 *.crt
 *serviceAccount*.json
 *service-account*.json
+*firebase-adminsdk*.json
 *credentials*.json
 
 # Python Virtual Environments & Caches

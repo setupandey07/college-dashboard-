@@ -10,8 +10,11 @@ import { isSubjectSectionAuthorized } from '../../lib/subjectSecurity';
 import { normalizeSectionCode } from '../../lib/subjectSync';
 import { StudentAttendanceStatus, Subject, UserProfile, UserRole } from '../../types';
 
+export const MIN_SAFE_ATTENDANCE_MATCH_SIMILARITY = 0.70;
+
 export type FacultyAiMatchDecisionStatus =
   | 'MATCHED_SAFE'
+  | 'BLOCKED_LOW_CONFIDENCE'
   | 'BLOCKED_DUPLICATE_ROSTER_ID'
   | 'BLOCKED_DUPLICATE_FACE'
   | 'BLOCKED_LOW_QUALITY'
@@ -33,6 +36,7 @@ export interface AttendanceReconciliationResult {
   rejectedOutOfRosterIds: string[];
   duplicateRosterIds: string[];
   ineligibleBlockedStudentIds: string[];
+  lowConfidenceBlockedStudentIds: string[];
   duplicateFaceConflictCount: number;
   uncertainFaces: AttendanceDetectedFaceDTO[];
   unknownFaces: AttendanceDetectedFaceDTO[];
@@ -45,6 +49,8 @@ export interface ReconcileAttendanceParams {
   roster: readonly StudentAttendanceStatus[];
   analysis: AttendancePhotoAnalyzeResponseDTO;
   applySafeSuggestions?: boolean;
+  markUnmatchedAbsent?: boolean;
+  minSimilarityThreshold?: number;
   manuallyReviewedStudentIds?: ReadonlySet<string>;
 }
 
@@ -60,6 +66,8 @@ export interface CommitValidationParams {
   classPhoto: string | null | undefined;
   reconciliation?: AttendanceReconciliationResult | null;
   ambiguousResultsReviewed?: boolean;
+  aiSuggestionsApplied?: boolean;
+  facultyAiApproved?: boolean;
 }
 
 export type CommitValidationReasonCode =
@@ -70,7 +78,8 @@ export type CommitValidationReasonCode =
   | 'MISSING_EVIDENCE'
   | 'INVALID_EVIDENCE'
   | 'EMPTY_ROSTER'
-  | 'AMBIGUOUS_RESULTS_UNREVIEWED';
+  | 'AMBIGUOUS_RESULTS_UNREVIEWED'
+  | 'AI_APPROVAL_REQUIRED';
 
 export interface AttendanceCommitValidationResult {
   valid: boolean;
@@ -178,6 +187,8 @@ export function reconcileFaceAnalysisWithRoster(
     roster,
     analysis,
     applySafeSuggestions = false,
+    markUnmatchedAbsent = false,
+    minSimilarityThreshold = MIN_SAFE_ATTENDANCE_MATCH_SIMILARITY,
     manuallyReviewedStudentIds,
   } = params;
 
@@ -274,6 +285,7 @@ export function reconcileFaceAnalysisWithRoster(
   const rejectedOutOfRosterIds = new Set<string>();
   const duplicateRosterIds = new Set<string>(duplicateRosterIdSet);
   const ineligibleBlockedStudentIds = new Set<string>();
+  const lowConfidenceBlockedStudentIds = new Set<string>();
   const blockedDuplicateFaceStudents = new Set<string>();
   const matchesByStudentId: Record<string, RosterStudentAiMatch> = {};
 
@@ -373,6 +385,20 @@ export function reconcileFaceAnalysisWithRoster(
       continue;
     }
 
+    const similarity = typeof face.similarity_score === 'number' ? face.similarity_score : 0;
+    if (similarity < minSimilarityThreshold) {
+      lowConfidenceBlockedStudentIds.add(sid);
+      matchesByStudentId[sid] = {
+        studentId: sid,
+        decision: 'BLOCKED_LOW_CONFIDENCE',
+        faceIndex: face.face_index,
+        similarityScore: face.similarity_score,
+        biometricStatus: ledgerEntry.biometric_status,
+        reason: `Match confidence (${Math.round(similarity * 100)}%) is below the ${Math.round(minSimilarityThreshold * 100)}% threshold.`,
+      };
+      continue;
+    }
+
     matchesByStudentId[sid] = {
       studentId: sid,
       decision: 'MATCHED_SAFE',
@@ -420,7 +446,13 @@ export function reconcileFaceAnalysisWithRoster(
         status: 'present',
       };
     }
-    // Never silently mark unmatched students absent; preserve existing status
+    if (markUnmatchedAbsent) {
+      return {
+        ...student,
+        status: 'absent',
+      };
+    }
+    // Preserve existing status when markUnmatchedAbsent is not explicitly enabled
     return { ...student };
   });
 
@@ -438,6 +470,7 @@ export function reconcileFaceAnalysisWithRoster(
     rejectedOutOfRosterIds: Array.from(rejectedOutOfRosterIds),
     duplicateRosterIds: Array.from(duplicateRosterIds),
     ineligibleBlockedStudentIds: Array.from(ineligibleBlockedStudentIds),
+    lowConfidenceBlockedStudentIds: Array.from(lowConfidenceBlockedStudentIds),
     duplicateFaceConflictCount,
     uncertainFaces,
     unknownFaces,
@@ -835,6 +868,8 @@ export function validateAttendanceCommitReadiness(
     classPhoto,
     reconciliation,
     ambiguousResultsReviewed = false,
+    aiSuggestionsApplied = false,
+    facultyAiApproved = false,
   } = params;
 
   if (!currentUser || (!actualRole && !currentRole)) {
@@ -903,6 +938,14 @@ export function validateAttendanceCommitReadiness(
       valid: false,
       reasonCode: 'AMBIGUOUS_RESULTS_UNREVIEWED',
       message: `${reconciliation.unresolvedAmbiguousCount} ambiguous or blocked face detection result(s) require manual faculty review before committing attendance.`,
+    };
+  }
+
+  if (aiSuggestionsApplied && !facultyAiApproved) {
+    return {
+      valid: false,
+      reasonCode: 'AI_APPROVAL_REQUIRED',
+      message: 'Faculty permission & approval confirmation is required after applying AI attendance suggestions before committing.',
     };
   }
 

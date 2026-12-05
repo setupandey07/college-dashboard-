@@ -625,3 +625,186 @@ def test_production_missing_credentials_and_cors_fail_closed(tmp_path: Path) -> 
             },
         )
         assert r_cors_block.headers.get("access-control-allow-origin") is None
+
+
+def test_firebase_preseeded_faculty_fallback_by_uid_field_and_verified_email(tmp_path: Path) -> None:
+    fake_db = _FakeFirestoreClient(
+        users={
+            # Pre-seeded faculty doc ID != Firebase Auth UID (resolved via verified token email)
+            "fac_eee_hansh_doc": {
+                "role": "faculty",
+                "departmentCode": "EEE",
+                "email": "hansh.eee@nitandhra.ac.in",
+                "status": "active",
+            },
+            # Pre-seeded faculty doc ID != Firebase Auth UID (resolved via uid field)
+            "fac_eee_uid_doc": {
+                "uid": "auth_uid_via_field",
+                "role": "faculty",
+                "departmentCode": "EEE",
+                "email": "uidfield.eee@nitandhra.ac.in",
+                "status": "active",
+            },
+            # Ambiguous duplicate email docs -> must fail closed
+            "dup_doc_1": {
+                "role": "faculty",
+                "departmentCode": "EEE",
+                "email": "dup.eee@nitandhra.ac.in",
+                "status": "active",
+            },
+            "dup_doc_2": {
+                "role": "faculty",
+                "departmentCode": "EEE",
+                "email": "dup.eee@nitandhra.ac.in",
+                "status": "active",
+            },
+            # Email match bound to a different UID -> must fail closed
+            "other_uid_doc": {
+                "uid": "some_other_uid",
+                "role": "faculty",
+                "departmentCode": "EEE",
+                "email": "conflict.eee@nitandhra.ac.in",
+                "status": "active",
+            },
+        },
+        subjects={
+            "sub_ee2051": {
+                "id": "sub_ee2051",
+                "code": "EE2051",
+                "departmentCode": "EEE",
+                "section": "Section B",
+                "facultyId": "fac_eee_hansh_doc",
+            },
+        },
+    )
+
+    tok_email_fallback = "fb-hansh-email-fallback-1234567890"
+    tok_uid_field = "fb-uid-field-fallback-1234567890"
+    tok_dup = "fb-dup-email-token-1234567890"
+    tok_conflict = "fb-conflict-uid-token-1234567890"
+    tok_missing = "fb-missing-profile-token-1234567890"
+
+    app = _wire_mock_firebase(
+        tmp_path,
+        {
+            tok_email_fallback: {
+                "uid": "auth_uid_hansh",
+                "email": "hansh.eee@nitandhra.ac.in",
+                "iat": 1700000000,
+                "exp": 2000000000,
+            },
+            tok_uid_field: {
+                "uid": "auth_uid_via_field",
+                "email": "uidfield.eee@nitandhra.ac.in",
+                "iat": 1700000000,
+                "exp": 2000000000,
+            },
+            tok_dup: {
+                "uid": "auth_uid_dup",
+                "email": "dup.eee@nitandhra.ac.in",
+                "iat": 1700000000,
+                "exp": 2000000000,
+            },
+            tok_conflict: {
+                "uid": "auth_uid_attacker",
+                "email": "conflict.eee@nitandhra.ac.in",
+                "iat": 1700000000,
+                "exp": 2000000000,
+            },
+            tok_missing: {
+                "uid": "auth_uid_missing",
+                "email": "nobody@nitandhra.ac.in",
+                "iat": 1700000000,
+                "exp": 2000000000,
+            },
+        },
+        db=fake_db,
+    )
+
+    with TestClient(app) as client:
+        # 1. Pre-seeded faculty resolved via verified token email & subject assigned to doc ID
+        r_email = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {tok_email_fallback}"})
+        assert r_email.status_code == 200
+        body = r_email.json()
+        assert body["user_id"] == "auth_uid_hansh"
+        assert body["role"] == "FACULTY"
+        assert body["department_id"] == "EEE"
+        assert "SUB_EE2051" in body["assigned_subject_ids"]
+        assert "EE2051" in body["assigned_subject_ids"]
+
+        # 2. Pre-seeded faculty resolved via uid field fallback
+        r_uid = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {tok_uid_field}"})
+        assert r_uid.status_code == 200
+        assert r_uid.json()["user_id"] == "auth_uid_via_field"
+
+        # 3. Ambiguous duplicate email docs fail closed (403)
+        r_dup = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {tok_dup}"})
+        assert r_dup.status_code == 403
+        assert r_dup.json()["error"]["code"] == "PROFILE_AMBIGUOUS"
+
+        # 4. Email bound to another UID fails closed (403)
+        r_conflict = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {tok_conflict}"})
+        assert r_conflict.status_code == 403
+        assert r_conflict.json()["error"]["code"] == "PROFILE_CONFLICT"
+
+        # 5. Missing profile fails closed (403)
+        r_missing = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {tok_missing}"})
+        assert r_missing.status_code == 403
+        assert r_missing.json()["error"]["code"] == "PROFILE_NOT_FOUND"
+
+
+def test_firebase_preseeded_student_fallback_and_dept_prefix_normalization(tmp_path: Path) -> None:
+    fake_db = _FakeFirestoreClient(
+        users={
+            # Pre-seeded student doc ID != Auth UID, resolved via verified email
+            "preseeded_stu_doc": {
+                "role": "student",
+                "departmentCode": "EEE",
+                "section": "Section B",
+                "semester": 3,
+                "regId": "525077",
+                "email": "525077@student.nitandhra.ac.in",
+                "status": "active",
+            },
+        },
+        students={
+            # Pre-seeded students doc with empty userId and 'dept-eee' departmentId
+            "stu_legacy_525077": {
+                "name": "SETU PANDEY",
+                "rollNumber": "525077",
+                "email": "525077@student.nitandhra.ac.in",
+                "departmentId": "dept-eee",
+                "section": "Section B",
+                "semester": 3,
+                "admissionYear": 2025,
+                "status": "active",
+            },
+        },
+    )
+
+    tok_stu = "fb-preseeded-student-token-1234567890"
+    app = _wire_mock_firebase(
+        tmp_path,
+        {
+            tok_stu: {
+                "uid": "auth_uid_525077",
+                "email": "525077@student.nitandhra.ac.in",
+                "iat": 1700000000,
+                "exp": 2000000000,
+            },
+        },
+        db=fake_db,
+    )
+
+    with TestClient(app) as client:
+        r_me = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {tok_stu}"})
+        assert r_me.status_code == 200
+        assert r_me.json()["role"] == "STUDENT"
+        assert r_me.json()["department_id"] == "EEE"
+
+        r_self = client.get("/api/v1/enrollments/me", headers={"Authorization": f"Bearer {tok_stu}"})
+        assert r_self.status_code == 200
+        ident = r_self.json()["identity"]
+        assert ident["department_id"] == "EEE"
+        assert ident["section_id"] == "B"
+        assert ident["roll_number"] == "525077"

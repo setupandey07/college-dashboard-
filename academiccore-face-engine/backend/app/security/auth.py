@@ -18,6 +18,7 @@ RoleName = Literal["ADMIN", "HOD", "FACULTY", "LAB_ASSISTANT", "STUDENT"]
 VALID_ROLES: frozenset[str] = frozenset({"ADMIN", "HOD", "FACULTY", "LAB_ASSISTANT", "STUDENT"})
 
 _SECTION_PREFIX_RE = re.compile(r"^Section\s+", re.IGNORECASE)
+_DEPT_PREFIX_RE = re.compile(r"^dept[-_]", re.IGNORECASE)
 
 
 def normalize_section_code(section: str | None) -> str:
@@ -31,10 +32,11 @@ def normalize_section_code(section: str | None) -> str:
 
 
 def normalize_department_code(department: str | None) -> str:
-    """Normalize AcademicCore department code or identifier."""
+    """Normalize AcademicCore department code or identifier (e.g. 'dept-eee' -> 'EEE')."""
     if not department:
         return ""
-    return str(department).strip().upper()
+    cleaned = _DEPT_PREFIX_RE.sub("", str(department).strip()).strip().upper()
+    return cleaned
 
 
 def map_academiccore_role(raw_role: object) -> RoleName | None:
@@ -63,6 +65,7 @@ class AuthenticatedUser:
     subject_section_map: tuple[tuple[str, tuple[str, ...]], ...] = ()
     roll_number: str | None = None
     student_doc_id: str | None = None
+    profile_doc_id: str | None = None
     auth_provider: str = "hs256"
 
 

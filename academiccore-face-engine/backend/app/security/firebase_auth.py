@@ -53,14 +53,89 @@ def _extract_subject_ids_from_doc(doc_id: str, data: dict[str, Any]) -> tuple[st
     return tuple(keys)
 
 
+def _resolve_user_profile_doc(db: Any, *, uid: str, token_email: str | None) -> Any:
+    """Resolve the user's Firestore `users` document by doc ID, `uid` field, or verified token email.
+
+    Fails closed (403) if multiple conflicting profile documents match or if a matched
+    document is bound to a different Firebase UID.
+    """
+    users_ref = db.collection("users")
+    direct_doc = users_ref.document(uid).get()
+    if getattr(direct_doc, "exists", False):
+        return direct_doc
+
+    if hasattr(users_ref, "where"):
+        uid_matches = [
+            d for d in users_ref.where("uid", "==", uid).stream()
+            if getattr(d, "exists", True)
+        ]
+        if len(uid_matches) > 1:
+            raise AppError(
+                "Ambiguous AcademicCore profile records found for authenticated user.",
+                status_code=status.HTTP_403_FORBIDDEN,
+                error_code="PROFILE_AMBIGUOUS",
+            )
+        if len(uid_matches) == 1:
+            matched = uid_matches[0]
+            data = matched.to_dict() if callable(getattr(matched, "to_dict", None)) else {}
+            doc_email = _clean_str(data.get("email")).lower() if isinstance(data, dict) else ""
+            norm_token_email = _clean_str(token_email).lower()
+            if doc_email and norm_token_email and doc_email != norm_token_email:
+                raise AppError(
+                    "AcademicCore profile email does not match authenticated token.",
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    error_code="PROFILE_CONFLICT",
+                )
+            return matched
+
+        norm_email = _clean_str(token_email).lower()
+        if norm_email:
+            email_matches = [
+                d for d in users_ref.where("email", "==", norm_email).stream()
+                if getattr(d, "exists", True)
+            ]
+            if not email_matches and token_email and token_email.strip() != norm_email:
+                email_matches = [
+                    d for d in users_ref.where("email", "==", token_email.strip()).stream()
+                    if getattr(d, "exists", True)
+                ]
+            if len(email_matches) > 1:
+                raise AppError(
+                    "Ambiguous AcademicCore profile records found for authenticated email.",
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    error_code="PROFILE_AMBIGUOUS",
+                )
+            if len(email_matches) == 1:
+                matched = email_matches[0]
+                data = matched.to_dict() if callable(getattr(matched, "to_dict", None)) else {}
+                doc_uid = _clean_str(data.get("uid")) if isinstance(data, dict) else ""
+                if doc_uid and doc_uid != uid:
+                    raise AppError(
+                        "AcademicCore profile is bound to a different user identity.",
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        error_code="PROFILE_CONFLICT",
+                    )
+                return matched
+
+    raise AppError(
+        "Authenticated user has no AcademicCore profile record.",
+        status_code=status.HTTP_403_FORBIDDEN,
+        error_code="PROFILE_NOT_FOUND",
+    )
+
+
 def _collect_firestore_assignments(
     db: Any,
     *,
     uid: str,
+    user_doc_id: str | None = None,
     role: RoleName,
     department_id: str | None,
     profile: dict[str, Any],
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[tuple[str, tuple[str, ...]], ...]]:
+    candidate_ids = {uid}
+    if user_doc_id:
+        candidate_ids.add(user_doc_id)
     """
     Resolve authoritative sections and subjects from AcademicCore Firestore `users` and `subjects`.
 
@@ -147,14 +222,14 @@ def _collect_firestore_assignments(
                 sub_data.get("section") if isinstance(sub_data.get("section"), str) else None
             )
 
-            matched_via_doc_faculty = _clean_str(sub_data.get("facultyId")) == uid
+            matched_via_doc_faculty = _clean_str(sub_data.get("facultyId")) in candidate_ids
             section_faculty = sub_data.get("sectionFaculty")
             matched_sections: list[str] = []
             if isinstance(section_faculty, dict):
                 for raw_sec_key, assignment in section_faculty.items():
                     if not isinstance(assignment, dict):
                         continue
-                    if _clean_str(assignment.get("facultyId")) == uid:
+                    if _clean_str(assignment.get("facultyId")) in candidate_ids:
                         norm_sec = normalize_section_code(str(raw_sec_key))
                         if norm_sec:
                             matched_sections.append(norm_sec)
@@ -270,9 +345,10 @@ class FirebaseTokenVerifier:
                 error_code="INVALID_TOKEN",
             )
 
+        token_email = _clean_str(decoded.get("email")) or None
         db = self._firebase.get_firestore_client()
         try:
-            user_doc = db.collection("users").document(uid).get()
+            user_doc = _resolve_user_profile_doc(db, uid=uid, token_email=token_email)
         except AppError:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -282,12 +358,7 @@ class FirebaseTokenVerifier:
                 error_code="FIREBASE_AUTH_UNAVAILABLE",
             ) from exc
 
-        if not getattr(user_doc, "exists", False):
-            raise AppError(
-                "Authenticated user has no AcademicCore profile record.",
-                status_code=status.HTTP_403_FORBIDDEN,
-                error_code="PROFILE_NOT_FOUND",
-            )
+        resolved_user_doc_id = _clean_str(getattr(user_doc, "id", None)) or uid
 
         profile = user_doc.to_dict() if callable(getattr(user_doc, "to_dict", None)) else {}
         if not isinstance(profile, dict):
@@ -332,6 +403,7 @@ class FirebaseTokenVerifier:
         assigned_sections, assigned_subjects, subject_section_map = _collect_firestore_assignments(
             db,
             uid=uid,
+            user_doc_id=resolved_user_doc_id,
             role=role,
             department_id=department_id,
             profile=profile,
@@ -346,7 +418,7 @@ class FirebaseTokenVerifier:
                 or _clean_upper(profile.get("regId"))
                 or None
             )
-            # Check linked students record by userId (or students/{uid} fallback) for canonical roll/doc id
+            # Check linked students record by userId, students/{uid}, rollNumber, or verified email
             try:
                 students_ref = db.collection("students")
                 matched_students = (
@@ -354,10 +426,38 @@ class FirebaseTokenVerifier:
                     if hasattr(students_ref, "where")
                     else []
                 )
+                if not matched_students and resolved_user_doc_id != uid and hasattr(students_ref, "where"):
+                    matched_students = list(students_ref.where("userId", "==", resolved_user_doc_id).stream())
                 if not matched_students:
                     direct_student = students_ref.document(uid).get()
                     if getattr(direct_student, "exists", False):
                         matched_students = [direct_student]
+                if not matched_students and hasattr(students_ref, "where"):
+                    if roll_number:
+                        by_roll = [
+                            d for d in students_ref.where("rollNumber", "==", roll_number).stream()
+                            if getattr(d, "exists", True)
+                        ]
+                        by_roll = [
+                            d for d in by_roll
+                            if not _clean_str((d.to_dict() or {}).get("userId"))
+                            or _clean_str((d.to_dict() or {}).get("userId")) in {uid, resolved_user_doc_id}
+                        ]
+                        if len(by_roll) == 1:
+                            matched_students = by_roll
+                    if not matched_students and token_email:
+                        norm_tok_email = token_email.strip().lower()
+                        by_email = [
+                            d for d in students_ref.where("email", "==", norm_tok_email).stream()
+                            if getattr(d, "exists", True)
+                        ]
+                        by_email = [
+                            d for d in by_email
+                            if not _clean_str((d.to_dict() or {}).get("userId"))
+                            or _clean_str((d.to_dict() or {}).get("userId")) in {uid, resolved_user_doc_id}
+                        ]
+                        if len(by_email) == 1:
+                            matched_students = by_email
                 if matched_students:
                     st_doc = matched_students[0]
                     student_doc_id = _clean_str(getattr(st_doc, "id", None)) or None
@@ -411,5 +511,6 @@ class FirebaseTokenVerifier:
             subject_section_map=subject_section_map,
             roll_number=roll_number,
             student_doc_id=student_doc_id,
+            profile_doc_id=resolved_user_doc_id,
             auth_provider="firebase",
         )

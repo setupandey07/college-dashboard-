@@ -133,37 +133,61 @@ class EnrollmentService:
                 status_code=status.HTTP_403_FORBIDDEN,
                 error_code="INSUFFICIENT_PERMISSIONS",
             )
+        matched_via_verified_profile = False
         try:
             if hasattr(self._identities, "get_identity_by_uid"):
                 identity = self._identities.get_identity_by_uid(user.user_id)
             else:
                 identity = self._identities.get_identity(user.user_id)
         except AppError as exc:
-            if exc.error_code == "STUDENT_IDENTITY_NOT_FOUND":
+            if exc.error_code != "STUDENT_IDENTITY_NOT_FOUND":
+                raise
+            identity = None
+            for fallback_id in (user.profile_doc_id, user.student_doc_id, user.roll_number):
+                if not fallback_id:
+                    continue
+                try:
+                    identity = self._identities.get_identity(fallback_id)
+                    matched_via_verified_profile = True
+                    break
+                except AppError as fb_exc:
+                    if fb_exc.error_code != "STUDENT_IDENTITY_NOT_FOUND":
+                        raise
+            if identity is None:
                 raise AppError(
                     "Complete your active academic profile and department/section onboarding before biometric enrollment.",
                     status_code=status.HTTP_403_FORBIDDEN,
                     error_code="INCOMPLETE_STUDENT_PROFILE",
                 ) from exc
-            raise
 
         if not identity.is_synthetic:
+            allowed_uids = {user.user_id}
+            if matched_via_verified_profile and user.profile_doc_id:
+                allowed_uids.add(user.profile_doc_id)
             if not identity.firebase_uid or not identity.firebase_uid.strip():
-                raise AppError(
-                    "Student directory record is not linked to a verified Firebase UID.",
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    error_code="IDENTITY_UID_MISSING",
-                )
-            authoritative_uid = identity.firebase_uid.strip()
+                if not matched_via_verified_profile:
+                    raise AppError(
+                        "Student directory record is not linked to a verified Firebase UID.",
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        error_code="IDENTITY_UID_MISSING",
+                    )
+                authoritative_uid = user.user_id
+            else:
+                authoritative_uid = identity.firebase_uid.strip()
+                if authoritative_uid not in allowed_uids:
+                    raise AppError(
+                        "Authenticated user UID does not match resolved student identity.",
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        error_code="CROSS_STUDENT_ACCESS_DENIED",
+                    )
         else:
             authoritative_uid = identity.firebase_uid or identity.student_id
-
-        if authoritative_uid != user.user_id:
-            raise AppError(
-                "Authenticated user UID does not match resolved student identity.",
-                status_code=status.HTTP_403_FORBIDDEN,
-                error_code="CROSS_STUDENT_ACCESS_DENIED",
-            )
+            if authoritative_uid != user.user_id:
+                raise AppError(
+                    "Authenticated user UID does not match resolved student identity.",
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    error_code="CROSS_STUDENT_ACCESS_DENIED",
+                )
         if (
             not identity.enrollment_eligible
             or not identity.department_id
