@@ -97,9 +97,128 @@ export function subscribeStudentAttendanceSummaries(
   );
 }
 
+type SummaryWithTimestamp = StudentSubjectAttendance & { _updatedAtMs?: number };
+
+function extractUpdatedAtMillis(value: unknown): number {
+  if (!value) return 0;
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+  if (typeof value === 'object' && typeof (value as { toMillis?: () => number }).toMillis === 'function') {
+    return (value as { toMillis: () => number }).toMillis();
+  }
+  return 0;
+}
+
+function mapPersonalSummaryDoc(docId: string, data: Record<string, any>): SummaryWithTimestamp {
+  const total = Number(data.totalClasses) || 0;
+  const attended = Number(data.attendedClasses) || 0;
+  const absent = data.absentClasses !== undefined ? Number(data.absentClasses) : Math.max(0, total - attended);
+  const percentage =
+    data.percentage !== undefined
+      ? Number(data.percentage)
+      : total > 0
+        ? Number(((attended / total) * 100).toFixed(1))
+        : 0;
+
+  return {
+    id: docId,
+    studentId: data.studentId || '',
+    usn: data.usn || data.studentRoll || '',
+    studentName: data.studentName || '',
+    subjectId: data.subjectId || '',
+    subjectCode: data.subjectCode || '',
+    subjectName: data.subjectName || '',
+    totalClasses: total,
+    attendedClasses: attended,
+    absentClasses: absent,
+    percentage,
+    facultyName: data.facultyName || 'Course Faculty',
+    lastAttended: data.lastAttended || '',
+    status: data.status || (percentage >= 75 ? 'safe' : percentage >= 65 ? 'warning' : 'critical'),
+    _updatedAtMs: extractUpdatedAtMillis(data.updatedAt)
+  };
+}
+
+function mapPersonalRecordDoc(docId: string, data: Record<string, any>): PersonalAttendanceRecord {
+  return {
+    id: docId,
+    sessionId: data.sessionId || '',
+    date: formatFirestoreDate(data.date, typeof data.date === 'string' ? data.date : ''),
+    slot: data.slot || '',
+    subjectId: data.subjectId || '',
+    subjectCode: data.subjectCode || '',
+    subjectName: data.subjectName || '',
+    facultyId: data.facultyId || '',
+    facultyName: data.facultyName || 'Course Faculty',
+    status: data.status || 'present',
+    section: data.section || '',
+    semester: data.semester !== undefined ? Number(data.semester) : undefined,
+    topicCovered: data.topicCovered || ''
+  };
+}
+
+/**
+ * Merges personal summary snapshots across multiple query listeners:
+ * 1. Deduplicates by Firestore document ID.
+ * 2. Keeps the most recently updated entry per subjectCode when duplicate IDs exist.
+ */
+export function mergePersonalSummaryMaps(
+  sourceMaps: ReadonlyArray<ReadonlyMap<string, SummaryWithTimestamp>>
+): StudentSubjectAttendance[] {
+  const byDocId = new Map<string, SummaryWithTimestamp>();
+  for (const map of sourceMaps) {
+    map.forEach((item, docId) => {
+      const existing = byDocId.get(docId);
+      if (!existing || (item._updatedAtMs ?? 0) >= (existing._updatedAtMs ?? 0)) {
+        byDocId.set(docId, item);
+      }
+    });
+  }
+
+  const bySubject = new Map<string, SummaryWithTimestamp>();
+  byDocId.forEach(item => {
+    const subKey = (item.subjectCode || item.subjectId || item.id || '').trim().toUpperCase();
+    const existing = bySubject.get(subKey);
+    if (!existing) {
+      bySubject.set(subKey, item);
+      return;
+    }
+    const itemUpdated = item._updatedAtMs ?? 0;
+    const existingUpdated = existing._updatedAtMs ?? 0;
+    if (itemUpdated > existingUpdated || (itemUpdated === existingUpdated && item.totalClasses > existing.totalClasses)) {
+      bySubject.set(subKey, item);
+    }
+  });
+
+  return Array.from(bySubject.values()).map(({ _updatedAtMs: _ignored, ...summary }) => summary);
+}
+
+/**
+ * Merges personal lecture record snapshots across multiple query listeners,
+ * deduplicating by document ID and sorting by date descending.
+ */
+export function mergePersonalRecordMaps(
+  sourceMaps: ReadonlyArray<ReadonlyMap<string, PersonalAttendanceRecord>>
+): PersonalAttendanceRecord[] {
+  const byDocId = new Map<string, PersonalAttendanceRecord>();
+  for (const map of sourceMaps) {
+    map.forEach((rec, docId) => {
+      byDocId.set(docId, rec);
+    });
+  }
+  const list = Array.from(byDocId.values());
+  list.sort((a, b) => compareDatesDesc(a.date, b.date));
+  return list;
+}
+
 /**
  * Subscribes strictly to the authenticated student's personal attendance summaries.
- * Enforces database query matching to ensure zero leakage of other students' data.
+ * Queries by both studentId and (when present) regId/usn/studentRoll to handle
+ * pre-seeded student rosters whose studentId differs from the Firebase Auth UID.
  */
 export function subscribePersonalAttendanceSummaries(
   studentId: string,
@@ -108,51 +227,50 @@ export function subscribePersonalAttendanceSummaries(
   onError?: (err: Error) => void
 ): Unsubscribe {
   const sid = (studentId || '').trim();
+  const reg = (regId || '').trim();
   const colRef = collection(db, SUMMARIES_COLLECTION);
-  const q = query(colRef, where('studentId', '==', sid));
 
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const list = snapshot.docs.map(doc => {
-        const data = doc.data();
-        const total = Number(data.totalClasses) || 0;
-        const attended = Number(data.attendedClasses) || 0;
-        const absent = data.absentClasses !== undefined ? Number(data.absentClasses) : Math.max(0, total - attended);
-        const percentage = data.percentage !== undefined ? Number(data.percentage) : (total > 0 ? Number(((attended / total) * 100).toFixed(1)) : 0);
+  const queries = [
+    ...(sid ? [query(colRef, where('studentId', '==', sid))] : []),
+    ...(reg ? [query(colRef, where('usn', '==', reg)), query(colRef, where('studentRoll', '==', reg))] : [])
+  ];
 
-        return {
-          id: doc.id,
-          studentId: data.studentId || '',
-          usn: data.usn || data.studentRoll || '',
-          studentName: data.studentName || '',
-          subjectId: data.subjectId || '',
-          subjectCode: data.subjectCode || '',
-          subjectName: data.subjectName || '',
-          totalClasses: total,
-          attendedClasses: attended,
-          absentClasses: absent,
-          percentage,
-          facultyName: data.facultyName || 'Course Faculty',
-          lastAttended: data.lastAttended || '',
-          status: data.status || (percentage >= 75 ? 'safe' : percentage >= 65 ? 'warning' : 'critical')
-        };
-      }) as StudentSubjectAttendance[];
-      onData(list);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, SUMMARIES_COLLECTION);
-      } catch (err: any) {
-        if (onError) onError(err);
+  if (queries.length === 0) {
+    onData([]);
+    return () => {};
+  }
+
+  const sourceMaps = queries.map(() => new Map<string, SummaryWithTimestamp>());
+  const unsubscribers = queries.map((q, idx) =>
+    onSnapshot(
+      q,
+      (snapshot) => {
+        const nextMap = new Map<string, SummaryWithTimestamp>();
+        snapshot.docs.forEach(d => {
+          nextMap.set(d.id, mapPersonalSummaryDoc(d.id, d.data()));
+        });
+        sourceMaps[idx] = nextMap;
+        onData(mergePersonalSummaryMaps(sourceMaps));
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, SUMMARIES_COLLECTION);
+        } catch (err: any) {
+          if (onError) onError(err);
+        }
       }
-    }
+    )
   );
+
+  return () => {
+    unsubscribers.forEach(unsub => unsub());
+  };
 }
 
 /**
  * Subscribes strictly to the authenticated student's individual lecture records.
- * Provides personal lecture dates, times, topics, and present/absent statuses.
+ * Queries by both studentId and (when present) regId/usn/studentRoll so records
+ * marked under a pre-seeded student doc ID still appear in the student's profile.
  */
 export function subscribePersonalAttendanceRecords(
   studentId: string,
@@ -161,41 +279,44 @@ export function subscribePersonalAttendanceRecords(
   onError?: (err: Error) => void
 ): Unsubscribe {
   const sid = (studentId || '').trim();
+  const reg = (regId || '').trim();
   const colRef = collection(db, RECORDS_COLLECTION);
-  const q = query(colRef, where('studentId', '==', sid));
 
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const list = snapshot.docs.map(doc => {
-        const data = doc.data();
-        return {
-          id: doc.id,
-          sessionId: data.sessionId || '',
-          date: formatFirestoreDate(data.date, typeof data.date === 'string' ? data.date : ''),
-          slot: data.slot || '',
-          subjectId: data.subjectId || '',
-          subjectCode: data.subjectCode || '',
-          subjectName: data.subjectName || '',
-          facultyId: data.facultyId || '',
-          facultyName: data.facultyName || 'Course Faculty',
-          status: data.status || 'present',
-          section: data.section || '',
-          semester: data.semester !== undefined ? Number(data.semester) : undefined,
-          topicCovered: data.topicCovered || ''
-        };
-      }) as PersonalAttendanceRecord[];
-      list.sort((a, b) => compareDatesDesc(a.date, b.date));
-      onData(list);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, RECORDS_COLLECTION);
-      } catch (err: any) {
-        if (onError) onError(err);
+  const queries = [
+    ...(sid ? [query(colRef, where('studentId', '==', sid))] : []),
+    ...(reg ? [query(colRef, where('usn', '==', reg)), query(colRef, where('studentRoll', '==', reg))] : [])
+  ];
+
+  if (queries.length === 0) {
+    onData([]);
+    return () => {};
+  }
+
+  const sourceMaps = queries.map(() => new Map<string, PersonalAttendanceRecord>());
+  const unsubscribers = queries.map((q, idx) =>
+    onSnapshot(
+      q,
+      (snapshot) => {
+        const nextMap = new Map<string, PersonalAttendanceRecord>();
+        snapshot.docs.forEach(d => {
+          nextMap.set(d.id, mapPersonalRecordDoc(d.id, d.data()));
+        });
+        sourceMaps[idx] = nextMap;
+        onData(mergePersonalRecordMaps(sourceMaps));
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, RECORDS_COLLECTION);
+        } catch (err: any) {
+          if (onError) onError(err);
+        }
       }
-    }
+    )
   );
+
+  return () => {
+    unsubscribers.forEach(unsub => unsub());
+  };
 }
 
 export async function recalculateStudentAttendance(
