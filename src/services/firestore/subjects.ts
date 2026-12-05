@@ -1,7 +1,10 @@
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
+  query,
+  where,
   setDoc,
   updateDoc,
   deleteDoc,
@@ -10,9 +13,10 @@ import {
   serverTimestamp
 } from 'firebase/firestore';
 import { db, sanitizeForFirestore } from '../../lib/firebase';
-import { Subject, SyllabusUnit } from '../../types';
+import { Subject, SyllabusUnit, SyllabusMetadata, UserProfile } from '../../types';
 import { handleFirestoreError, OperationType } from '../../lib/errors';
 import { logAuditEvent } from './auditLogs';
+import { isSubjectOperationAuthorized } from '../../lib/subjectSecurity';
 
 const COLLECTION = 'subjects';
 
@@ -129,22 +133,77 @@ export async function deleteSubject(subjectId: string): Promise<void> {
   }
 }
 
+export async function fetchAllocatedSubjectsForTeacher(
+  user: UserProfile
+): Promise<Subject[]> {
+  try {
+    if (!user?.id) return [];
+
+    // 1. Refresh authoritative user allocation record from Firestore if available
+    let effectiveUser = user;
+    try {
+      const userSnap = await getDoc(doc(db, 'users', user.id));
+      if (userSnap.exists()) {
+        effectiveUser = { id: userSnap.id, ...(userSnap.data() as any) } as UserProfile;
+      }
+    } catch (_) {
+      // Fallback to provided session profile if user doc read is unavailable
+    }
+
+    const allocatedMap = new Map<string, Subject>();
+
+    // 2. Query subjects explicitly owned by this facultyId
+    const directQuery = query(collection(db, COLLECTION), where('facultyId', '==', effectiveUser.id));
+    const directSnap = await getDocs(directQuery);
+    directSnap.docs.forEach(d => {
+      allocatedMap.set(d.id, { id: d.id, ...d.data() } as Subject);
+    });
+
+    // 3. Fetch any additional subjects referenced in assignedSubjectIds, assignedSubjectId, teachingAssignments, or sectionFaculty
+    const allSnap = await getDocs(collection(db, COLLECTION));
+    const allSubjects = allSnap.docs.map(d => ({ id: d.id, ...d.data() })) as Subject[];
+
+    allSubjects.forEach(sub => {
+      if (isSubjectOperationAuthorized(effectiveUser, 'faculty', sub.id, allSubjects).authorized) {
+        allocatedMap.set(sub.id, sub);
+      }
+    });
+
+    return Array.from(allocatedMap.values());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, COLLECTION);
+    return [];
+  }
+}
+
 export async function updateSubjectSyllabus(
   subjectId: string,
   units: SyllabusUnit[],
   hoursConducted: number,
   status: Subject['status'],
-  actorName = 'Course Faculty'
+  actorName = 'Course Faculty',
+  options?: {
+    totalHoursPlanned?: number;
+    syllabusMetadata?: SyllabusMetadata;
+  }
 ): Promise<void> {
   const path = `${COLLECTION}/${subjectId}`;
   try {
     const docRef = doc(db, COLLECTION, subjectId);
-    const payload = sanitizeForFirestore({
+    const updateData: Record<string, any> = {
       units,
       hoursConducted,
       status,
       updatedAt: serverTimestamp()
-    });
+    };
+    if (options?.totalHoursPlanned !== undefined) {
+      updateData.totalHoursPlanned = options.totalHoursPlanned;
+    }
+    if (options?.syllabusMetadata !== undefined) {
+      updateData.syllabusMetadata = options.syllabusMetadata;
+    }
+
+    const payload = sanitizeForFirestore(updateData);
     await updateDoc(docRef, payload);
 
     await logAuditEvent({
@@ -153,7 +212,12 @@ export async function updateSubjectSyllabus(
       action: 'updateSubjectSyllabus',
       entityType: 'syllabus',
       entityId: subjectId,
-      metadata: { hoursConducted, status }
+      metadata: {
+        hoursConducted,
+        status,
+        unitCount: units.length,
+        hasMetadata: Boolean(options?.syllabusMetadata)
+      }
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);

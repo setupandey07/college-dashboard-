@@ -168,6 +168,12 @@ export function resolveUserScope(
     if (currentUser.assignedSubjectId) {
       assignedIds.add(currentUser.assignedSubjectId);
     }
+    if (Array.isArray(currentUser.teachingAssignments)) {
+      currentUser.teachingAssignments.forEach(ta => {
+        if (ta.subjectId) assignedIds.add(ta.subjectId);
+        if (ta.subjectCode) assignedIds.add(ta.subjectCode);
+      });
+    }
 
     // Subjects taught by this faculty
     const assignedSubjects = subjects.filter(

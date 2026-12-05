@@ -11,18 +11,29 @@ import {
   ChevronRight,
   Send,
   Sparkles,
-  ArrowRight
+  ArrowRight,
+  FileText,
+  Megaphone,
+  Download
 } from 'lucide-react';
 import { useAcademicData } from '../../context/AcademicDataContext';
 import { useAuth } from '../../context/AuthContext';
 import { NavTab } from '../layout/Sidebar';
 import { filterQueriesForUser } from '../../lib/queryPrivacy';
 import {
+  filterAnnouncementsForUser,
+  getUnreadCircularsCount,
+  getReadCircularIds,
+  markCircularRead,
+  downloadCircularAttachment
+} from '../../lib/announcementUtils';
+import {
   CampusHeroIllustration,
   SmartTechBooksIllustration,
   AcademicExcellenceIllustration
 } from '../common/AcademicIllustrations';
 import { MetricValueSkeleton } from '../common/LoadingSkeleton';
+import { useDynamicGreeting } from '../../lib/dynamicGreeting';
 
 interface LabAssistantDashboardProps {
   onNavigate: (tab: NavTab) => void;
@@ -30,7 +41,12 @@ interface LabAssistantDashboardProps {
 
 export const LabAssistantDashboard: React.FC<LabAssistantDashboardProps> = ({ onNavigate }) => {
   const { currentUser } = useAuth();
-  const { labEquipment, queries, loadingState, errorState } = useAcademicData();
+  const { labEquipment, queries, announcements, loadingState, errorState } = useAcademicData();
+
+  // Lab circulars filtered by role, audience & department isolation
+  const labAnnouncements = filterAnnouncementsForUser(announcements, currentUser, 'lab_assistant');
+  const readCircularIds = getReadCircularIds(currentUser?.id);
+  const unreadLabCircularsCount = getUnreadCircularsCount(announcements, currentUser, 'lab_assistant');
 
   const myLabEquipment = labEquipment.filter(
     e => (e.inCharge && currentUser.name && (
@@ -59,14 +75,11 @@ export const LabAssistantDashboard: React.FC<LabAssistantDashboardProps> = ({ on
     status: item.status
   }));
 
-  const getTimeGreeting = () => {
-    const hour = new Date().getHours();
-    if (hour < 12) return 'Good Morning';
-    if (hour < 17) return 'Good Afternoon';
-    return 'Good Evening';
-  };
-
-  const userDisplayName = currentUser?.name ? currentUser.name.split(' ')[0] : 'Lab In-Charge';
+  // Dynamic greeting based on real device local time
+  const { emoji: greetingEmoji, greeting: greetingText, displayName: userDisplayName } = useDynamicGreeting(
+    currentUser,
+    'Lab In-Charge'
+  );
 
   return (
     <div className="space-y-6">
@@ -74,9 +87,9 @@ export const LabAssistantDashboard: React.FC<LabAssistantDashboardProps> = ({ on
       <div className="bg-gradient-to-r from-[#EBF5EF] via-[#EDF6F1] to-[#E5F2EA] border border-[#DCEBE2] rounded-2xl p-6 sm:p-7 relative overflow-hidden flex flex-col md:flex-row md:items-center justify-between gap-6 shadow-xs">
         <div className="z-10 max-w-xl">
           <div className="flex items-center gap-3">
-            <span className="text-3xl animate-bounce">👋</span>
+            <span className="text-3xl animate-bounce">{greetingEmoji}</span>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-[#14382C] tracking-tight">
-              {getTimeGreeting()}, {userDisplayName}
+              {greetingText}{userDisplayName ? `, ${userDisplayName}` : ''}
             </h1>
           </div>
           <div className="flex items-center gap-2 mt-2 flex-wrap">
@@ -351,6 +364,107 @@ export const LabAssistantDashboard: React.FC<LabAssistantDashboardProps> = ({ on
                 </div>
                 <ChevronRight className="w-3.5 h-3.5 text-[#8AA79A] group-hover:translate-x-0.5 transition-transform" />
               </button>
+
+              {/* 4. Circulars & Laboratory Notices */}
+              <button
+                onClick={() => onNavigate('announcements')}
+                className="w-full py-2.5 px-4 rounded-xl border border-[#D9E6DE] bg-white hover:bg-[#F4F8F6] text-[#14382C] flex items-center justify-between font-semibold text-xs transition-colors cursor-pointer group"
+              >
+                <div className="flex items-center gap-2.5">
+                  <Megaphone className="w-4 h-4 text-[#1B8B67]" />
+                  <span>Lab Circulars & Notices</span>
+                  {unreadLabCircularsCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-[#E0F3E8] text-[#1B8B67] border border-[#C6E4D2]">
+                      {unreadLabCircularsCount} New
+                    </span>
+                  )}
+                </div>
+                <ChevronRight className="w-3.5 h-3.5 text-[#8AA79A] group-hover:translate-x-0.5 transition-transform" />
+              </button>
+            </div>
+          </div>
+
+          {/* C. Recent Laboratory Notices & Circulars */}
+          <div className="bg-white rounded-2xl border border-[#D9E6DE] p-5 shadow-xs">
+            <div className="flex items-center justify-between pb-3 border-b border-[#EAF0EC]">
+              <div className="flex items-center gap-2">
+                <Megaphone className="w-4 h-4 text-[#1B8B67]" />
+                <h3 className="text-xs font-bold text-[#14382C] uppercase tracking-wider">
+                  Laboratory Circulars
+                </h3>
+                {unreadLabCircularsCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-[#E0F3E8] text-[#1B8B67] border border-[#C6E4D2]">
+                    {unreadLabCircularsCount} New
+                  </span>
+                )}
+              </div>
+              <button
+                onClick={() => onNavigate('announcements')}
+                className="text-xs text-[#1B8B67] hover:underline font-bold cursor-pointer"
+              >
+                View All
+              </button>
+            </div>
+
+            <div className="space-y-3 mt-3">
+              {labAnnouncements.length === 0 ? (
+                <p className="text-xs text-[#6F8B7F] italic text-center py-4">No active notices for laboratory staff.</p>
+              ) : (
+                labAnnouncements.slice(0, 3).map(item => {
+                  const isRead = readCircularIds.has(item.id);
+                  const validityText = item.validUntil || item.deadline;
+
+                  return (
+                    <div
+                      key={item.id}
+                      onClick={() => {
+                        markCircularRead(currentUser?.id, item.id);
+                        onNavigate('announcements');
+                      }}
+                      className={`p-3 rounded-xl border text-xs cursor-pointer transition-all hover:border-[#1B8B67] hover:shadow-2xs ${
+                        !isRead ? 'bg-[#EBF5EF]/60 border-[#C7E3D3]' : 'bg-[#F9FCFA] border-[#D9E6DE]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1 mb-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {!isRead && (
+                            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" title="Unread Notice" />
+                          )}
+                          <span className="text-[9px] font-bold uppercase text-[#1B8B67]">
+                            {item.category} • {item.date}
+                          </span>
+                        </div>
+                        {validityText && (
+                          <span className="text-[9px] font-medium text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200">
+                            Valid: {validityText}
+                          </span>
+                        )}
+                      </div>
+
+                      <p className="font-bold text-[#14382C] mt-0.5 line-clamp-1">{item.title}</p>
+                      <p className="text-[11px] text-[#527568] mt-1 line-clamp-2 leading-relaxed">{item.content}</p>
+
+                      {(item.attachmentName || item.attachmentUrl) && (
+                        <div className="mt-2 pt-2 border-t border-[#E8F0EB] flex items-center justify-between">
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              downloadCircularAttachment(item);
+                              markCircularRead(currentUser?.id, item.id);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-white hover:bg-emerald-50 border border-[#D9E6DE] text-[10px] font-semibold text-[#14382C] hover:text-[#1B8B67] transition-colors cursor-pointer"
+                          >
+                            <FileText className="w-3 h-3 text-[#1B8B67]" />
+                            <span className="truncate max-w-[140px]">{item.attachmentName || 'Attachment.pdf'}</span>
+                            <Download className="w-2.5 h-2.5 text-[#527568]" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
 

@@ -1,5 +1,14 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
-import { GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
+import {
+  GoogleAuthProvider,
+  signInWithPopup,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  updateProfile,
+  signOut,
+  onAuthStateChanged,
+  User as FirebaseUser
+} from 'firebase/auth';
 import { auth, db, testConnection } from '../lib/firebase';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { UserProfile, UserRole } from '../types';
@@ -8,6 +17,7 @@ import {
   getUserById,
   createOrUpdateAdminProfile,
   updateUserProfile,
+  saveUser,
   subscribeUsers
 } from '../services/firestore';
 import {
@@ -41,8 +51,15 @@ export interface AuthErrorDetails {
     | 'ACCOUNT_DISABLED'
     | 'PROFILE_INCOMPLETE'
     | 'AUTH_ERROR'
+    | 'INVALID_CREDENTIALS'
+    | 'EMAIL_ALREADY_IN_USE'
+    | 'INVALID_PHONE'
+    | 'NETWORK_ERROR'
+    | 'SESSION_EXPIRED'
     | 'BACKEND_ERROR';
+  operation?: 'authentication' | 'profile_creation' | 'database_access' | 'dashboard_loading';
   email?: string;
+  retryAction?: () => void;
 }
 
 interface AuthContextType {
@@ -59,6 +76,14 @@ interface AuthContextType {
 
   // Actions
   signInWithGoogle: () => Promise<void>;
+  signInWithEmail: (email: string, password: string) => Promise<void>;
+  signUpWithEmail: (details: {
+    email: string;
+    password: string;
+    name: string;
+    role: UserRole;
+    phone: string;
+  }) => Promise<void>;
   logout: () => Promise<void>;
   setRole: (role: UserRole) => void;
   returnToAdmin: () => void;
@@ -367,23 +392,33 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             return;
           }
 
-          const staffDeptCode = existingStaffUser.departmentCode || '';
+          let staffDeptCode = existingStaffUser.departmentCode || '';
+          if ((!staffDeptCode || staffDeptCode === 'UNASSIGNED') && existingStaffUser.regId) {
+            const match = existingStaffUser.regId.match(/USN-([A-Za-z0-9]+)-/i);
+            if (match && match[1]) {
+              staffDeptCode = match[1].toUpperCase();
+            }
+          }
           const hasStaffDept = Boolean(staffDeptCode && staffDeptCode !== 'UNASSIGNED');
           const isFacultyOrLab = existingStaffUser.role === 'faculty' || existingStaffUser.role === 'lab_assistant';
+          const isHod = existingStaffUser.role === 'hod';
 
           const hasSubjectOnboarding = isFacultyOrLab
             ? Boolean(existingStaffUser.hasCompletedSubjectOnboarding)
             : true;
 
-          const hasStaffRequiredFields =
-            hasStaffDept &&
-            Boolean(existingStaffUser.phone) &&
-            Boolean(existingStaffUser.qualification) &&
-            Boolean(existingStaffUser.specialization) &&
-            Boolean(existingStaffUser.officeRoomNumber);
+          const hasStaffRequiredFields = isHod
+            ? hasStaffDept
+            : (
+                hasStaffDept &&
+                Boolean(existingStaffUser.phone) &&
+                Boolean(existingStaffUser.qualification) &&
+                Boolean(existingStaffUser.specialization) &&
+                Boolean(existingStaffUser.officeRoomNumber)
+              );
 
           const isStaffProfileComplete = Boolean(
-            existingStaffUser.isProfileComplete &&
+            (existingStaffUser.isProfileComplete || (isHod && hasStaffDept)) &&
             hasStaffRequiredFields &&
             hasSubjectOnboarding
           );
@@ -393,8 +428,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
           const staffProfileWithStatus: UserProfile = {
             ...existingStaffUser,
-            department: hasStaffDept ? existingStaffUser.department : 'Unassigned Department',
-            departmentCode: hasStaffDept ? existingStaffUser.departmentCode : 'UNASSIGNED',
+            department: hasStaffDept
+              ? (existingStaffUser.department && existingStaffUser.department !== 'Unassigned Department'
+                  ? existingStaffUser.department
+                  : (staffDeptCode === 'EEE' ? 'Electrical & Electronics Engineering' : `${staffDeptCode} Department`))
+              : 'Unassigned Department',
+            departmentCode: hasStaffDept ? staffDeptCode : 'UNASSIGNED',
             assignedSubjectIds: rawAssigned,
             assignedSubjectNames: rawAssignedNames,
             hasCompletedSubjectOnboarding: hasSubjectOnboarding,
@@ -519,10 +558,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setAuthState('UNAUTHENTICATED');
         return;
       }
-      console.warn('Google sign-in popup notice:', error);
+      console.error('[Auth:signInWithGoogle] Popup error:', error?.code || 'UNKNOWN', {
+        operation: 'authentication',
+        code: error?.code
+      });
 
       let title = 'Sign-In Unsuccessful';
-      let message = error?.message || 'We could not complete Google sign-in. Please try again.';
+      let message = 'Something went wrong. Please try again.';
 
       if (error?.code === 'auth/unauthorized-domain') {
         const currentHost = typeof window !== 'undefined' ? window.location.hostname : 'preview domain';
@@ -530,10 +572,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         message = `Firebase Authentication blocked OAuth from this domain (${currentHost}). To enable standard Google popup on this URL, add "${currentHost}" in Firebase Console → Authentication → Settings → Authorized domains.`;
       } else if (error?.code === 'auth/popup-blocked') {
         title = 'Google Sign-In Popup Blocked';
-        message = 'Your browser or iframe sandbox blocked the Google sign-in popup. Please allow popups for this site and click Continue with Google again.';
+        message = 'Your browser blocked the sign-in popup. Please allow popups for this site and click Continue with Google again.';
       } else if (error?.code === 'auth/network-request-failed') {
-        title = 'Network Connection Notice';
-        message = 'A network issue or third-party cookie restriction prevented Google sign-in. Please check your internet connection and try again.';
+        title = 'Network Connection Error';
+        message = 'Unable to connect. Check your internet connection and try again.';
       } else if (error?.code === 'auth/configuration-not-found') {
         title = 'Authentication Configuration Notice';
         message = 'Firebase Authentication configuration could not be resolved. Please reload and click Continue with Google.';
@@ -542,7 +584,271 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAuthError({
         title,
         message,
-        code: 'AUTH_ERROR'
+        code: 'AUTH_ERROR',
+        operation: 'authentication',
+        retryAction: () => signInWithGoogle()
+      });
+      setAuthState('ACCESS_DENIED');
+    }
+  };
+
+  /**
+   * Institutional Email & Password Sign-In
+   */
+  const signInWithEmail = async (email: string, password: string) => {
+    const normEmail = normalizeEmail(email);
+    if (!normEmail || !password) {
+      setAuthError({
+        title: 'Missing Required Fields',
+        message: 'Please provide both institutional email and password to sign in.',
+        code: 'AUTH_ERROR',
+        operation: 'authentication',
+        email: normEmail
+      });
+      setAuthState('ACCESS_DENIED');
+      return;
+    }
+
+    setAuthState('SIGNING_IN');
+    setAuthError(null);
+
+    try {
+      const cred = await signInWithEmailAndPassword(auth, normEmail, password);
+      const user = cred.user;
+      setFirebaseUser(user);
+
+      await verifyIdentityAndResolveProfile({
+        email: user.email || normEmail,
+        uid: user.uid,
+        displayName: user.displayName || '',
+        photoURL: user.photoURL || ''
+      });
+    } catch (error: any) {
+      console.error('[Auth:signInWithEmail] Failed with code:', error?.code || 'UNKNOWN', {
+        operation: 'authentication',
+        code: error?.code
+      });
+
+      let title = 'Sign-In Unsuccessful';
+      let message = 'Something went wrong. Please try again.';
+      let code: AuthErrorDetails['code'] = 'AUTH_ERROR';
+
+      if (
+        error?.code === 'auth/invalid-credential' ||
+        error?.code === 'auth/wrong-password' ||
+        error?.code === 'auth/user-not-found' ||
+        error?.code === 'auth/invalid-login-credentials'
+      ) {
+        title = 'Invalid Credentials';
+        message = 'The email or password is incorrect. Please try again.';
+        code = 'INVALID_CREDENTIALS';
+      } else if (error?.code === 'auth/invalid-email') {
+        title = 'Invalid Email Address';
+        message = 'Please enter a valid institutional email address.';
+        code = 'AUTH_ERROR';
+      } else if (error?.code === 'auth/network-request-failed') {
+        title = 'Network Connection Error';
+        message = 'Unable to connect. Check your internet connection and try again.';
+        code = 'NETWORK_ERROR';
+      } else if (error?.code === 'auth/user-disabled') {
+        title = 'Account Disabled';
+        message = 'Your AcademicCore account is currently disabled. Please contact the college administrator.';
+        code = 'ACCOUNT_DISABLED';
+      } else if (error?.code === 'auth/user-token-expired') {
+        title = 'Session Expired';
+        message = 'Your session has expired. Please sign in again.';
+        code = 'SESSION_EXPIRED';
+      } else if (error?.code === 'auth/too-many-requests') {
+        title = 'Too Many Attempts';
+        message = 'Too many failed login attempts. Please wait a moment and try again.';
+        code = 'AUTH_ERROR';
+      }
+
+      setAuthError({
+        title,
+        message,
+        code,
+        operation: 'authentication',
+        email: normEmail,
+        retryAction: () => signInWithEmail(email, password)
+      });
+      setAuthState('ACCESS_DENIED');
+    }
+  };
+
+  /**
+   * Institutional Email & Password Sign-Up
+   */
+  const signUpWithEmail = async (details: {
+    email: string;
+    password: string;
+    name: string;
+    role: UserRole;
+    phone: string;
+  }) => {
+    const normEmail = normalizeEmail(details.email);
+    const trimmedName = (details.name || '').trim();
+
+    // 1. Validate phone number strictly (10 digits)
+    const phoneVal = validatePhoneNumber(details.phone, 'Phone number', true);
+    if (!phoneVal.isValid) {
+      setAuthError({
+        title: 'Invalid Phone Number',
+        message: 'Please enter a valid phone number.',
+        code: 'INVALID_PHONE',
+        operation: 'authentication',
+        email: normEmail
+      });
+      setAuthState('ACCESS_DENIED');
+      return;
+    }
+
+    // 2. Validate student domain requirements
+    if (details.role === 'student' && !isExactNitAndhraStudentDomain(normEmail)) {
+      setAuthError({
+        title: 'Invalid Student Domain',
+        message: 'Please sign in using your official NIT Andhra Pradesh student account (@student.nitandhra.ac.in).',
+        code: 'INVALID_STUDENT_DOMAIN',
+        operation: 'authentication',
+        email: normEmail
+      });
+      setAuthState('ACCESS_DENIED');
+      return;
+    }
+
+    setAuthState('SIGNING_IN');
+    setAuthError(null);
+
+    let createdFirebaseUser: FirebaseUser | null = null;
+
+    try {
+      // Step A: Create user in Firebase Authentication
+      const cred = await createUserWithEmailAndPassword(auth, normEmail, details.password);
+      createdFirebaseUser = cred.user;
+      setFirebaseUser(createdFirebaseUser);
+
+      try {
+        if (trimmedName) {
+          await updateProfile(createdFirebaseUser, { displayName: trimmedName });
+        }
+      } catch (_) {}
+    } catch (authError: any) {
+      console.error('[Auth:signUpWithEmail] Authentication failed with code:', authError?.code || 'UNKNOWN', {
+        operation: 'authentication',
+        code: authError?.code
+      });
+
+      let title = 'Sign-Up Unsuccessful';
+      let message = 'Something went wrong. Please try again.';
+      let code: AuthErrorDetails['code'] = 'AUTH_ERROR';
+
+      if (authError?.code === 'auth/email-already-in-use') {
+        title = 'Email Already Registered';
+        message = 'An account with this email already exists. Please sign in.';
+        code = 'EMAIL_ALREADY_IN_USE';
+      } else if (authError?.code === 'auth/weak-password') {
+        title = 'Weak Password';
+        message = 'Password should be at least 6 characters long. Please choose a stronger password.';
+        code = 'AUTH_ERROR';
+      } else if (authError?.code === 'auth/network-request-failed') {
+        title = 'Network Connection Error';
+        message = 'Unable to connect. Check your internet connection and try again.';
+        code = 'NETWORK_ERROR';
+      } else if (authError?.code === 'auth/invalid-email') {
+        title = 'Invalid Email Address';
+        message = 'Please provide a valid institutional email address.';
+        code = 'AUTH_ERROR';
+      }
+
+      setAuthError({
+        title,
+        message,
+        code,
+        operation: 'authentication',
+        email: normEmail,
+        retryAction: () => signUpWithEmail(details)
+      });
+      setAuthState('ACCESS_DENIED');
+      return;
+    }
+
+    // Step B: Create initial profile in Firestore
+    try {
+      if (details.role === 'student') {
+        await createOrUpdateStudentProfile(
+          createdFirebaseUser.uid,
+          normEmail,
+          trimmedName,
+          createdFirebaseUser.photoURL || '',
+          false
+        );
+        try {
+          await updateUserProfile(createdFirebaseUser.uid, {
+            phone: phoneVal.normalized || details.phone
+          });
+        } catch (_) {}
+      } else {
+        const emailParts = normEmail.split('@')[0];
+        const isLab = details.role === 'lab_assistant';
+        const isHod = details.role === 'hod';
+        const prefix = isLab ? 'LAB' : isHod ? 'HOD' : 'FAC';
+        const staffProfile: UserProfile = {
+          id: createdFirebaseUser.uid,
+          name: trimmedName,
+          email: normEmail,
+          role: details.role,
+          department: 'Unassigned Department',
+          departmentCode: 'UNASSIGNED',
+          regId: `${prefix}-${emailParts.slice(-4).toUpperCase()}`,
+          designation: isLab ? 'Technical Lab Assistant' : isHod ? 'Head of Department' : 'Faculty Member',
+          phone: phoneVal.normalized || details.phone,
+          joiningYear: String(new Date().getFullYear()),
+          status: 'active',
+          isProfileComplete: false,
+          hasCompletedSubjectOnboarding: false,
+          assignedSubjectIds: [],
+          assignedSubjectNames: [],
+          avatar: createdFirebaseUser.photoURL || ''
+        };
+        await saveUser(staffProfile);
+      }
+    } catch (profileError: any) {
+      console.error('[Auth:signUpWithEmail] Profile creation failed:', profileError?.message, {
+        operation: 'profile_creation',
+        uid: createdFirebaseUser.uid
+      });
+
+      setAuthError({
+        title: 'Profile Setup Notice',
+        message: 'Your account could not be set up completely. Please try again.',
+        code: 'PROFILE_INCOMPLETE',
+        operation: 'profile_creation',
+        email: normEmail,
+        retryAction: () => signUpWithEmail(details)
+      });
+      setAuthState('ACCESS_DENIED');
+      return;
+    }
+
+    // Step C: Resolve profile and route
+    try {
+      await verifyIdentityAndResolveProfile({
+        email: normEmail,
+        uid: createdFirebaseUser.uid,
+        displayName: trimmedName,
+        photoURL: createdFirebaseUser.photoURL || ''
+      });
+    } catch (resolveError: any) {
+      console.error('[Auth:signUpWithEmail] Identity resolution failed:', resolveError?.message, {
+        operation: 'profile_creation',
+        uid: createdFirebaseUser.uid
+      });
+      setAuthError({
+        title: 'Profile Setup Notice',
+        message: 'Your account could not be set up completely. Please try again.',
+        code: 'PROFILE_INCOMPLETE',
+        operation: 'profile_creation',
+        email: normEmail
       });
       setAuthState('ACCESS_DENIED');
     }
@@ -723,9 +1029,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (allowedUpdates.emergencyContact !== undefined && allowedUpdates.emergencyContact !== '') {
       const eVal = validatePhoneNumber(allowedUpdates.emergencyContact, 'Emergency contact phone', false);
       if (!eVal.isValid) {
-        throw new Error(eVal.error || 'Invalid emergency contact phone format.');
+        throw new Error(eVal.error || 'Phone number must be exactly 10 digits.');
       }
       allowedUpdates.emergencyContact = eVal.normalized || allowedUpdates.emergencyContact;
+    }
+    if (allowedUpdates.officialContact !== undefined && allowedUpdates.officialContact !== '') {
+      const offVal = validatePhoneNumber(allowedUpdates.officialContact, 'Official contact phone', false);
+      if (!offVal.isValid) {
+        throw new Error(offVal.error || 'Phone number must be exactly 10 digits.');
+      }
+      allowedUpdates.officialContact = offVal.normalized || allowedUpdates.officialContact;
     }
 
     // Auto-update designation if department and semester are set
@@ -741,6 +1054,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (originalAdminProfileRef.current && originalAdminProfileRef.current.id === currentUser.id) {
       originalAdminProfileRef.current = { ...originalAdminProfileRef.current, ...allowedUpdates };
     }
+
+    try {
+      sessionStorage.setItem(
+        SESSION_STORAGE_KEY,
+        JSON.stringify({
+          email: mergedUser.email,
+          uid: mergedUser.id,
+          displayName: mergedUser.name,
+          photoURL: mergedUser.avatar,
+          cachedProfile: mergedUser
+        })
+      );
+    } catch (_) {}
 
     try {
       await updateUserProfile(currentUser.id, allowedUpdates);
@@ -806,6 +1132,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isDevRoleSwitcherActive,
         allUsers,
         signInWithGoogle,
+        signInWithEmail,
+        signUpWithEmail,
         logout,
         setRole,
         returnToAdmin,

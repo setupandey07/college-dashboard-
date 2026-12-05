@@ -14,6 +14,11 @@ yarn-error.log*
 *.key
 *serviceAccount*.json
 *service-account*.json
+*firebase-adminsdk*.json
 .gemini/
 .idea/
 .vscode/
+.venv/
+__pycache__/
+*.py[cod]
+biometric_vault/

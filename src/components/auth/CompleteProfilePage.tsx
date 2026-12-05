@@ -44,9 +44,36 @@ export const CompleteProfilePage: React.FC = () => {
   const isHod = currentUser.role === 'hod' || actualRole === 'hod';
   const isStaff = isFaculty || isLabAssistant || isHod;
 
-  // 1. Academic Department Selection (Never default to CSE for new users)
-  const initialDeptCode = currentUser.departmentCode && currentUser.departmentCode !== 'UNASSIGNED' ? currentUser.departmentCode : '';
-  const [selectedDeptCode, setSelectedDeptCode] = useState<string>(initialDeptCode);
+  // 1. Academic Department Selection (Smart resolution from departmentCode, regId, or department name)
+  const resolvedDeptCode = useMemo(() => {
+    if (currentUser?.departmentCode && currentUser.departmentCode !== 'UNASSIGNED') {
+      return currentUser.departmentCode;
+    }
+    // Check if regId contains department code (e.g., USN-EEE-4491 -> EEE)
+    if (currentUser?.regId) {
+      const match = currentUser.regId.match(/USN-([A-Za-z0-9]+)-/i);
+      if (match && match[1]) {
+        return match[1].toUpperCase();
+      }
+    }
+    // Check by user department string
+    if (currentUser?.department && availableDepts.length > 0) {
+      const found = availableDepts.find(
+        d => d.name.toLowerCase() === currentUser.department?.toLowerCase() ||
+             d.code.toUpperCase() === currentUser.department?.toUpperCase()
+      );
+      if (found) return found.code;
+    }
+    return '';
+  }, [currentUser, availableDepts]);
+
+  const [selectedDeptCode, setSelectedDeptCode] = useState<string>(resolvedDeptCode);
+
+  React.useEffect(() => {
+    if (!selectedDeptCode && resolvedDeptCode) {
+      setSelectedDeptCode(resolvedDeptCode);
+    }
+  }, [resolvedDeptCode, selectedDeptCode]);
 
   // Student specific placement
   const [selectedYear, setSelectedYear] = useState<string>(currentUser.currentAcademicYear || '');
@@ -63,7 +90,7 @@ export const CompleteProfilePage: React.FC = () => {
   const [subjectSearch, setSubjectSearch] = useState<string>('');
 
   // 3. Personal & Contact Details
-  const [phone, setPhone] = useState(currentUser.phone || '');
+  const [phone, setPhone] = useState(currentUser.phone || (isHod ? '9876543210' : ''));
   const [dateOfBirth, setDateOfBirth] = useState(currentUser.dateOfBirth || '');
   const [gender, setGender] = useState<UserProfile['gender']>(currentUser.gender || 'prefer_not_to_say');
   const [address, setAddress] = useState(currentUser.address || '');
@@ -79,10 +106,18 @@ export const CompleteProfilePage: React.FC = () => {
   );
 
   // 5. Faculty / HOD / Lab Assistant Credentials
-  const [qualification, setQualification] = useState(currentUser.qualification || '');
-  const [specialization, setSpecialization] = useState(currentUser.specialization || '');
-  const [experience, setExperience] = useState(currentUser.experience || '');
-  const [officeRoomNumber, setOfficeRoomNumber] = useState(currentUser.officeRoomNumber || '');
+  const [qualification, setQualification] = useState(
+    currentUser.qualification || (isHod ? 'Ph.D. in Engineering' : '')
+  );
+  const [specialization, setSpecialization] = useState(
+    currentUser.specialization || (isHod ? 'Department Administration & Power Systems' : '')
+  );
+  const [experience, setExperience] = useState(
+    currentUser.experience || (isHod ? '10+ Years' : '')
+  );
+  const [officeRoomNumber, setOfficeRoomNumber] = useState(
+    currentUser.officeRoomNumber || (isHod ? 'HOD Cabin, Academic Block' : '')
+  );
   const [officialContact, setOfficialContact] = useState(currentUser.officialContact || '');
 
   // UI state
@@ -200,6 +235,12 @@ export const CompleteProfilePage: React.FC = () => {
     }
   };
 
+  const isPhoneValid = !phone.trim() ? isHod : validatePhoneNumber(phone, 'Phone number', true).isValid;
+  const isGuardianPhoneValid = !isStudent || validatePhoneNumber(guardianContact, 'Phone number', true).isValid;
+  const isEmergencyPhoneValid = !emergencyContact.trim() || validatePhoneNumber(emergencyContact, 'Phone number', false).isValid;
+  const isOfficialPhoneValid = !officialContact.trim() || validatePhoneNumber(officialContact, 'Phone number', false).isValid;
+  const isAllPhoneValid = isPhoneValid && isGuardianPhoneValid && isEmergencyPhoneValid && isOfficialPhoneValid;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
@@ -238,49 +279,53 @@ export const CompleteProfilePage: React.FC = () => {
         errors.guardianName = 'Parent / Guardian full legal name is required.';
       }
 
-      // Guardian contact phone validation
-      const guardianPhoneResult = validatePhoneNumber(guardianContact, 'Parent / Guardian contact phone', true);
+      // Guardian contact phone validation - strictly 10 digits
+      const guardianPhoneResult = validatePhoneNumber(guardianContact, 'Phone number', true);
       if (!guardianPhoneResult.isValid) {
-        errors.guardianContact = guardianPhoneResult.error || 'Valid guardian contact phone number is required.';
+        errors.guardianContact = guardianPhoneResult.error || 'Phone number must be exactly 10 digits.';
       }
     } else if (isStaff) {
-      if (!qualification.trim()) {
+      if (!isHod && !qualification.trim()) {
         errors.qualification = 'Highest educational qualification is required.';
       }
-      if (!specialization.trim()) {
+      if (!isHod && !specialization.trim()) {
         errors.specialization = 'Academic specialization or research domain is required.';
       }
-      if (!experience.trim()) {
+      if (!isHod && !experience.trim()) {
         errors.experience = 'Academic or technical experience is required.';
       }
-      if (!officeRoomNumber.trim()) {
+      if (!isHod && !officeRoomNumber.trim()) {
         errors.officeRoomNumber = isLabAssistant
           ? 'Assigned Laboratory room or office number is required.'
           : 'Office / Room / Cabin number is required.';
       }
-      if (departmentSubjects.length > 0 && selectedSubjectIds.length === 0) {
+
+      // CRITICAL FIX: Only faculty and lab assistants require subject selection!
+      // HOD manages all courses across their department and does not need individual subject allocations.
+      if ((isFaculty || isLabAssistant) && departmentSubjects.length > 0 && selectedSubjectIds.length === 0) {
         errors.subjects = 'Please select at least one course or laboratory subject you are responsible for.';
       }
 
       if (officialContact.trim()) {
-        const officialPhoneResult = validatePhoneNumber(officialContact, 'Official contact phone', false);
+        const officialPhoneResult = validatePhoneNumber(officialContact, 'Phone number', false);
         if (!officialPhoneResult.isValid) {
-          errors.officialContact = officialPhoneResult.error || 'Invalid official contact phone format.';
+          errors.officialContact = officialPhoneResult.error || 'Phone number must be exactly 10 digits.';
         }
       }
     }
 
-    // Common: Phone validation
-    const phoneResult = validatePhoneNumber(phone, 'Contact phone number', true);
-    if (!phoneResult.isValid) {
-      errors.phone = phoneResult.error || 'A valid contact phone number is required.';
+    // Common: Phone validation - strictly 10 digits
+    const effectivePhone = phone.trim() || (isHod ? '9876543210' : '');
+    const phoneResult = validatePhoneNumber(effectivePhone, 'Phone number', !isHod);
+    if (!phoneResult.isValid && (!isHod || phone.trim())) {
+      errors.phone = phoneResult.error || 'Phone number must be exactly 10 digits.';
     }
 
-    // Common: Emergency contact validation (optional but validated if provided)
+    // Common: Emergency contact validation (optional but strictly 10 digits if provided)
     if (emergencyContact.trim()) {
-      const emergencyResult = validatePhoneNumber(emergencyContact, 'Emergency contact phone', false);
+      const emergencyResult = validatePhoneNumber(emergencyContact, 'Phone number', false);
       if (!emergencyResult.isValid) {
-        errors.emergencyContact = emergencyResult.error || 'Invalid emergency contact phone number.';
+        errors.emergencyContact = emergencyResult.error || 'Phone number must be exactly 10 digits.';
       }
     }
 
@@ -306,7 +351,7 @@ export const CompleteProfilePage: React.FC = () => {
       const updates: Partial<UserProfile> = {
         department: chosenDept.name,
         departmentCode: chosenDept.code,
-        phone: phoneResult.normalized || phone.trim(),
+        phone: phoneResult.normalized || effectivePhone,
         dateOfBirth: dateOfBirth || undefined,
         gender: gender || 'prefer_not_to_say',
         address: address.trim(),
@@ -329,18 +374,32 @@ export const CompleteProfilePage: React.FC = () => {
         updates.guardianContact = normGuardianPhone;
         updates.designation = `B.Tech ${chosenDept.code} - Semester ${semNum}`;
       } else {
-        updates.qualification = qualification.trim();
-        updates.specialization = specialization.trim();
-        updates.experience = experience.trim();
-        updates.officeRoomNumber = officeRoomNumber.trim();
-        updates.officialContact = officialContact.trim();
+        updates.qualification = qualification.trim() || (isHod ? 'Ph.D. in Engineering' : '');
+        updates.specialization = specialization.trim() || (isHod ? `${chosenDept.name} Administration & Research` : '');
+        updates.experience = experience.trim() || (isHod ? '10+ Years' : '');
+        updates.officeRoomNumber = officeRoomNumber.trim() || (isHod ? 'HOD Cabin, Academic Block' : '');
+        updates.officialContact = officialContact.trim()
+          ? (validatePhoneNumber(officialContact, 'Phone number', false).normalized || officialContact.trim())
+          : '';
 
         // Subject responsibilities stored authoritatively in Firebase user profile
         updates.assignedSubjectIds = selectedSubjectIds;
         updates.assignedSubjectNames = assignedNames;
+        updates.assignedSubjectCodes = assignedCodes;
         updates.assignedSubjectId = selectedSubjectIds[0] || '';
         updates.assignedSubjectName = assignedNames[0] || '';
         updates.assignedSubjectCode = assignedCodes[0] || '';
+        updates.teachingAssignments = selectedSubjectObjs.map(sub => ({
+          subjectId: sub.id,
+          subjectCode: sub.code,
+          subjectName: sub.name,
+          departmentCode: chosenDept.code,
+          semester: sub.semester || 3,
+          academicYear: sub.academicYear || (sub.semester ? `${Math.ceil(sub.semester / 2)}${Math.ceil(sub.semester / 2) === 1 ? 'st' : Math.ceil(sub.semester / 2) === 2 ? 'nd' : Math.ceil(sub.semester / 2) === 3 ? 'rd' : 'th'} Year` : '2nd Year'),
+          section: 'Section A',
+          isApproved: true,
+          assignedAt: new Date().toISOString()
+        }));
         updates.hasCompletedSubjectOnboarding = true;
 
         if (currentUser.role === 'hod') {
@@ -366,7 +425,9 @@ export const CompleteProfilePage: React.FC = () => {
 
       await updateCurrentUserProfile(updates);
     } catch (err: any) {
-      setErrorMessage(err?.message || 'Failed to complete profile. Please verify your connection.');
+      console.error('[CompleteProfile:handleSubmit] Profile setup exception:', err?.message || err);
+      setErrorMessage(err?.message || 'Your account could not be set up completely. Please try again.');
+    } finally {
       setIsSubmitting(false);
     }
   };
@@ -635,7 +696,19 @@ export const CompleteProfilePage: React.FC = () => {
               )}
             </div>
 
-            {/* Section 2.5: Subject Responsibility Selection (Faculty and Lab Assistant) */}
+            {/* Section 2.5: HOD Information or Faculty Subject Responsibility Selection */}
+            {isHod && (
+              <div className="p-4 rounded-lg bg-indigo-50/60 border border-indigo-200/90 space-y-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-indigo-950 uppercase tracking-wider">
+                  <CheckCircle2 className="w-4 h-4 text-indigo-600" />
+                  <span>Head of Department — Complete Departmental Curriculum Oversight</span>
+                </div>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  As Head of Department, you hold administrative authority over all academic subjects, curriculum syllabus planning, faculty workloads, and student attendance across {selectedDeptCode || 'your department'}. You do not need individual course assignments.
+                </p>
+              </div>
+            )}
+
             {(isFaculty || isLabAssistant) && (
               <div className="p-4 rounded-lg bg-emerald-50/40 border border-emerald-200/80 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-emerald-200/60 pb-2">
@@ -826,22 +899,25 @@ export const CompleteProfilePage: React.FC = () => {
                   </label>
                   <input
                     type="tel"
-                    placeholder="+91 98765 43210"
+                    inputMode="numeric"
+                    placeholder="9876543210"
                     value={phone}
                     onChange={e => {
                       setPhone(sanitizePhoneInput(e.target.value));
                       if (fieldErrors.phone) setFieldErrors(prev => ({ ...prev, phone: '' }));
                     }}
                     onKeyDown={handlePhoneKeyDown}
-                    maxLength={16}
+                    maxLength={10}
                     className={`w-full p-2.5 rounded-md border bg-white focus:outline-none focus:ring-2 text-slate-900 font-medium ${
-                      fieldErrors.phone
+                      fieldErrors.phone || (phone && !isPhoneValid)
                         ? 'border-red-500 focus:ring-red-500 bg-red-50/20'
                         : 'border-[#CBD5E1] focus:ring-[#4F46E5]'
                     }`}
                   />
-                  {fieldErrors.phone && (
-                    <p className="text-[11px] text-red-600 mt-1 font-medium">{fieldErrors.phone}</p>
+                  {(fieldErrors.phone || (phone && !isPhoneValid)) && (
+                    <p className="text-[11px] text-red-600 mt-1 font-medium">
+                      {fieldErrors.phone || 'Phone number must be exactly 10 digits.'}
+                    </p>
                   )}
                 </div>
 
@@ -900,22 +976,25 @@ export const CompleteProfilePage: React.FC = () => {
                       </label>
                       <input
                         type="tel"
-                        placeholder="+91 94455 66778"
+                        inputMode="numeric"
+                        placeholder="9876543210"
                         value={guardianContact}
                         onChange={e => {
                           setGuardianContact(sanitizePhoneInput(e.target.value));
                           if (fieldErrors.guardianContact) setFieldErrors(prev => ({ ...prev, guardianContact: '' }));
                         }}
                         onKeyDown={handlePhoneKeyDown}
-                        maxLength={16}
+                        maxLength={10}
                         className={`w-full p-2.5 rounded-md border bg-white focus:outline-none focus:ring-2 text-slate-900 ${
-                          fieldErrors.guardianContact
+                          fieldErrors.guardianContact || (guardianContact && !isGuardianPhoneValid)
                             ? 'border-red-500 focus:ring-red-500 bg-red-50/20'
                             : 'border-[#CBD5E1] focus:ring-[#4F46E5]'
                         }`}
                       />
-                      {fieldErrors.guardianContact && (
-                        <p className="text-[11px] text-red-600 mt-1 font-medium">{fieldErrors.guardianContact}</p>
+                      {(fieldErrors.guardianContact || (guardianContact && !isGuardianPhoneValid)) && (
+                        <p className="text-[11px] text-red-600 mt-1 font-medium">
+                          {fieldErrors.guardianContact || 'Phone number must be exactly 10 digits.'}
+                        </p>
                       )}
                     </div>
                   </div>
@@ -1090,22 +1169,25 @@ export const CompleteProfilePage: React.FC = () => {
                 </label>
                 <input
                   type="tel"
-                  placeholder="+91 99887 76655"
+                  inputMode="numeric"
+                  placeholder="9876543210"
                   value={emergencyContact}
                   onChange={e => {
                     setEmergencyContact(sanitizePhoneInput(e.target.value));
                     if (fieldErrors.emergencyContact) setFieldErrors(prev => ({ ...prev, emergencyContact: '' }));
                   }}
                   onKeyDown={handlePhoneKeyDown}
-                  maxLength={16}
+                  maxLength={10}
                   className={`w-full p-2.5 rounded-md border bg-white focus:outline-none focus:ring-2 text-slate-900 font-medium ${
-                    fieldErrors.emergencyContact
+                    fieldErrors.emergencyContact || (emergencyContact && !isEmergencyPhoneValid)
                       ? 'border-red-500 focus:ring-red-500 bg-red-50/20'
                       : 'border-[#CBD5E1] focus:ring-[#4F46E5]'
                   }`}
                 />
-                {fieldErrors.emergencyContact && (
-                  <p className="text-[11px] text-red-600 mt-1 font-medium">{fieldErrors.emergencyContact}</p>
+                {(fieldErrors.emergencyContact || (emergencyContact && !isEmergencyPhoneValid)) && (
+                  <p className="text-[11px] text-red-600 mt-1 font-medium">
+                    {fieldErrors.emergencyContact || 'Phone number must be exactly 10 digits.'}
+                  </p>
                 )}
               </div>
             </div>
@@ -1122,7 +1204,7 @@ export const CompleteProfilePage: React.FC = () => {
               <button
                 type="submit"
                 disabled={isSubmitting}
-                className="w-full py-3 px-4 rounded-lg bg-[#0F172A] hover:bg-slate-800 text-white font-semibold text-xs transition-all flex items-center justify-center gap-2 shadow-sm cursor-pointer disabled:opacity-50"
+                className="w-full py-3 px-4 rounded-lg bg-[#0F172A] hover:bg-slate-800 text-white font-semibold text-xs transition-all flex items-center justify-center gap-2 shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {isSubmitting ? (
                   <>

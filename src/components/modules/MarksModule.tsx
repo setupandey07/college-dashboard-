@@ -13,13 +13,19 @@ import {
   Lock,
   Layers,
   GraduationCap,
-  ShieldCheck
+  ShieldCheck,
+  X
 } from 'lucide-react';
 import { useAcademicData } from '../../context/AcademicDataContext';
 import { useAuth } from '../../context/AuthContext';
 import { AssessmentType, StudentMarksEntry, Subject } from '../../types';
 import { getAssessmentFieldKey, VALID_ASSESSMENT_TYPES } from '../../services/firestore/marks';
 import { sortStudentsByRollNumber } from '../../lib/academicSort';
+import {
+  isSubjectSectionAuthorized,
+  getAuthorizedSectionsForSubject
+} from '../../lib/subjectSecurity';
+import { normalizeSectionCode } from '../../lib/subjectSync';
 
 export const MarksModule: React.FC = () => {
   const { currentRole, currentUser, actualRole, isSimulatingRole } = useAuth();
@@ -49,7 +55,7 @@ export const MarksModule: React.FC = () => {
   );
 
   // 1. FILTER SUBJECTS STRICTLY ACCORDING TO AUTHORITATIVE DATABASE ROLE & ASSIGNMENTS (Requirement 2 & 7)
-  // - Faculty: ONLY subjects assigned to them (s.facultyId === currentUser.id || currentUser.assignedSubjectId === s.id)
+  // - Faculty: ONLY subjects assigned to them (s.facultyId === currentUser.id || currentUser.assignedSubjectId === s.id || sectionFaculty)
   // - HOD: ONLY subjects belonging to their department
   // - Admin: All subjects across the institution
   const availableSubjects = useMemo(() => {
@@ -67,16 +73,39 @@ export const MarksModule: React.FC = () => {
     if (currentRole === 'faculty' || currentRole === 'lab_assistant') {
       const assignedIds = new Set<string>();
       if (Array.isArray(currentUser?.assignedSubjectIds)) {
-        currentUser.assignedSubjectIds.forEach(id => assignedIds.add(id));
+        currentUser.assignedSubjectIds.forEach(id => {
+          assignedIds.add(id);
+          assignedIds.add(id.trim().toUpperCase());
+        });
       }
       if (currentUser?.assignedSubjectId) {
         assignedIds.add(currentUser.assignedSubjectId);
+        assignedIds.add(currentUser.assignedSubjectId.trim().toUpperCase());
+      }
+      if (Array.isArray(currentUser?.teachingAssignments)) {
+        currentUser.teachingAssignments.forEach(ta => {
+          if (ta.subjectId) {
+            assignedIds.add(ta.subjectId);
+            assignedIds.add(ta.subjectId.trim().toUpperCase());
+          }
+          if (ta.subjectCode) {
+            assignedIds.add(ta.subjectCode);
+            assignedIds.add(ta.subjectCode.trim().toUpperCase());
+          }
+        });
       }
       const userDeptCode = (currentUser?.departmentCode || '').toUpperCase().trim();
       const userDeptName = (currentUser?.department || '').toLowerCase().trim();
 
       return subjects.filter(s => {
-        const isAssigned = assignedIds.has(s.id) || assignedIds.has(s.code) || s.facultyId === currentUser?.id;
+        const isAssigned =
+          assignedIds.has(s.id) ||
+          assignedIds.has(s.code) ||
+          assignedIds.has((s.id || '').toUpperCase()) ||
+          assignedIds.has((s.code || '').toUpperCase()) ||
+          s.facultyId === currentUser?.id ||
+          (s.sectionFaculty &&
+            Object.values(s.sectionFaculty).some(sf => sf?.facultyId === currentUser?.id));
         const subDeptCode = (s.departmentCode || '').toUpperCase().trim();
         const subDeptName = (s.department || '').toLowerCase().trim();
         const isDeptMatch = !userDeptCode || subDeptCode === userDeptCode || subDeptName === userDeptName;
@@ -88,7 +117,7 @@ export const MarksModule: React.FC = () => {
 
   // Form state for marks entry
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>('');
-  const [selectedSection, setSelectedSection] = useState<string>('Section B');
+  const [selectedSection, setSelectedSection] = useState<string>('Section A');
   const [assessmentType, setAssessmentType] = useState<AssessmentType>('Minor 1');
   const [maxMarks, setMaxMarks] = useState<number>(20);
   const [examDate, setExamDate] = useState<string>(new Date().toISOString().split('T')[0]);
@@ -117,33 +146,33 @@ export const MarksModule: React.FC = () => {
     if (availableSubjects.length > 0) {
       if (!selectedSubjectId || !availableSubjects.some(s => s.id === selectedSubjectId)) {
         setSelectedSubjectId(availableSubjects[0].id);
-        const subSec = availableSubjects[0].section
-          ? (availableSubjects[0].section.startsWith('Section') ? availableSubjects[0].section : `Section ${availableSubjects[0].section}`)
-          : currentUser.assignedSection || 'Section B';
-        setSelectedSection(subSec);
       }
     } else {
       setSelectedSubjectId('');
     }
-  }, [availableSubjects, selectedSubjectId, currentUser.assignedSection]);
+  }, [availableSubjects, selectedSubjectId]);
 
   // Active subject object
   const currentSubject = useMemo(() => {
     return availableSubjects.find(s => s.id === selectedSubjectId) || null;
   }, [availableSubjects, selectedSubjectId]);
 
-  // Synchronize section when subject changes
+  // Authorized sections for the active subject strictly according to user role and assignments
+  const authorizedSections = useMemo(() => {
+    return getAuthorizedSectionsForSubject(currentUser, currentRole, currentSubject, dbSections);
+  }, [currentUser, currentRole, currentSubject, dbSections]);
+
+  // Synchronize selected section whenever subject or authorizedSections changes
   useEffect(() => {
-    if (currentSubject?.section) {
-      const formatted = currentSubject.section.startsWith('Section')
-        ? currentSubject.section
-        : `Section ${currentSubject.section}`;
-      setSelectedSection(formatted);
+    if (authorizedSections.length > 0) {
+      if (!selectedSection || !authorizedSections.includes(selectedSection)) {
+        setSelectedSection(authorizedSections[0]);
+      }
     }
-  }, [currentSubject]);
+  }, [authorizedSections, selectedSection]);
 
   // 2. ENROLLED STUDENTS FOR MARKSHEET (Strictly from database, deduplicated)
-  const enrolledStudents = useMemo(() => {
+  const allEnrolledStudents = useMemo(() => {
     const list: Array<{ id: string; name: string; regId: string; department: string; year?: number; section?: string }> = [];
     const seen = new Set<string>();
 
@@ -179,12 +208,57 @@ export const MarksModule: React.FC = () => {
     return sortStudentsByRollNumber(list);
   }, [students, users]);
 
+  // Set of authorized sections across all faculty's assigned subjects
+  const facultyAuthorizedSections = useMemo(() => {
+    if (currentRole === 'admin' || currentRole === 'hod') return null;
+    const secs = new Set<string>();
+    availableSubjects.forEach(sub => {
+      const subSecs = getAuthorizedSectionsForSubject(currentUser, currentRole, sub, dbSections);
+      subSecs.forEach(s => secs.add(normalizeSectionCode(s)));
+    });
+    if (currentUser?.assignedSection) {
+      secs.add(normalizeSectionCode(currentUser.assignedSection));
+    }
+    return secs;
+  }, [availableSubjects, currentUser, currentRole, dbSections]);
+
+  // Students eligible for Marksheet inspection based on role permissions
+  const enrolledStudents = useMemo(() => {
+    if (currentRole === 'admin') return [];
+    if (currentRole === 'hod') {
+      const deptCode = (currentUser.departmentCode || currentUser.department || '').trim().toLowerCase();
+      return allEnrolledStudents.filter(s => {
+        const sDept = (s.department || '').trim().toLowerCase();
+        return !deptCode || sDept.includes(deptCode) || deptCode.includes(sDept);
+      });
+    }
+    if (currentRole === 'faculty' || currentRole === 'lab_assistant') {
+      const userDept = (currentUser.departmentCode || currentUser.department || '').trim().toLowerCase();
+      return allEnrolledStudents.filter(s => {
+        const sDept = (s.department || '').trim().toLowerCase();
+        const isDeptMatch = !userDept || sDept.includes(userDept) || userDept.includes(sDept);
+        if (!isDeptMatch) return false;
+
+        if (facultyAuthorizedSections && facultyAuthorizedSections.size > 0) {
+          const stuSec = normalizeSectionCode(s.section);
+          return !stuSec || facultyAuthorizedSections.has(stuSec);
+        }
+        return true;
+      });
+    }
+    return allEnrolledStudents;
+  }, [allEnrolledStudents, currentRole, currentUser, facultyAuthorizedSections]);
+
   // Selected student for Marksheet view (for Admin / HOD / Faculty)
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
 
   useEffect(() => {
-    if (!selectedStudentId && enrolledStudents.length > 0) {
-      setSelectedStudentId(enrolledStudents[0].id);
+    if (enrolledStudents.length > 0) {
+      if (!selectedStudentId || !enrolledStudents.some(s => s.id === selectedStudentId)) {
+        setSelectedStudentId(enrolledStudents[0].id);
+      }
+    } else {
+      setSelectedStudentId('');
     }
   }, [enrolledStudents, selectedStudentId]);
 
@@ -289,6 +363,21 @@ export const MarksModule: React.FC = () => {
   // Commit single student's mark immediately
   const handleSaveSingleStudent = async (entry: StudentMarksEntry) => {
     if (!currentSubject) return;
+
+    // Security Verification: Subject + Section Authorization
+    const authCheck = isSubjectSectionAuthorized(
+      currentUser,
+      currentRole,
+      currentSubject.id,
+      selectedSection,
+      subjects
+    );
+    if (!authCheck.authorized) {
+      setErrorMessage(authCheck.reason || 'You are not authorized to update marks for this section.');
+      setTimeout(() => setErrorMessage(null), 4000);
+      return;
+    }
+
     setIsSavingEntry(entry.studentId);
     try {
       await saveSingleMark({
@@ -322,6 +411,20 @@ export const MarksModule: React.FC = () => {
     e.preventDefault();
     if (!currentSubject) return;
 
+    // Security Verification: Subject + Section Authorization
+    const authCheck = isSubjectSectionAuthorized(
+      currentUser,
+      currentRole,
+      currentSubject.id,
+      selectedSection,
+      subjects
+    );
+    if (!authCheck.authorized) {
+      setErrorMessage(authCheck.reason || 'You are not authorized to commit marks for this section.');
+      setTimeout(() => setErrorMessage(null), 4000);
+      return;
+    }
+
     try {
       const validEntries = marksEntries.filter(e => e.marksObtained !== null);
       const avgScore = validEntries.length > 0
@@ -354,32 +457,133 @@ export const MarksModule: React.FC = () => {
   };
 
   const handleDeleteAssessment = async (assessmentId: string) => {
+    const targetAss = assessments.find(a => a.id === assessmentId);
+    if (targetAss) {
+      const authCheck = isSubjectSectionAuthorized(
+        currentUser,
+        currentRole,
+        targetAss.subjectId || targetAss.subjectCode,
+        targetAss.section,
+        subjects
+      );
+      if (!authCheck.authorized) {
+        setErrorMessage(authCheck.reason || 'Unauthorized: You cannot delete assessment records for this course/section.');
+        setDeletingAssessmentId(null);
+        setTimeout(() => setErrorMessage(null), 4000);
+        return;
+      }
+    }
     await deleteAssessmentRecord(assessmentId);
     setDeletingAssessmentId(null);
     setSuccessMessage('Assessment record deleted from database.');
     setTimeout(() => setSuccessMessage(null), 3000);
   };
 
+  // AUTHORIZED ASSESSMENT RECORDS (Strict Faculty & Section Isolation)
+  // - Admin: all institutional assessments
+  // - HOD: assessments for subjects within their department
+  // - Faculty / Lab Assistant: ONLY assessments for assigned subjects AND authorized sections
+  const authorizedAssessments = useMemo(() => {
+    if (!currentUser || !currentRole) return [];
+    if (currentRole === 'admin') return assessments;
+
+    return assessments.filter(ass => {
+      const check = isSubjectSectionAuthorized(
+        currentUser,
+        currentRole,
+        ass.subjectId || ass.subjectCode,
+        ass.section,
+        subjects
+      );
+      return check.authorized;
+    });
+  }, [assessments, currentUser, currentRole, subjects]);
+
+  // Assessment Records History Tab Search & Filter state
+  const [historySearchQuery, setHistorySearchQuery] = useState('');
+  const [historyTypeFilter, setHistoryTypeFilter] = useState<'All' | AssessmentType>('All');
+  const [historySectionFilter, setHistorySectionFilter] = useState<string>('All');
+  const [historySubjectFilter, setHistorySubjectFilter] = useState<string>('All');
+
+  const filteredAssessments = useMemo(() => {
+    return authorizedAssessments.filter(ass => {
+      // 1. Search Query
+      if (historySearchQuery.trim()) {
+        const q = historySearchQuery.toLowerCase().trim();
+        const matchCode = (ass.subjectCode || '').toLowerCase().includes(q);
+        const matchName = (ass.subjectName || '').toLowerCase().includes(q);
+        const matchDate = (ass.date || '').toLowerCase().includes(q);
+        const matchSec = (ass.section || '').toLowerCase().includes(q);
+        if (!matchCode && !matchName && !matchDate && !matchSec) return false;
+      }
+      // 2. Assessment Type
+      if (historyTypeFilter !== 'All' && ass.assessmentType !== historyTypeFilter) {
+        return false;
+      }
+      // 3. Section Filter
+      if (historySectionFilter !== 'All') {
+        const assNorm = normalizeSectionCode(ass.section);
+        const filterNorm = normalizeSectionCode(historySectionFilter);
+        if (assNorm !== filterNorm) return false;
+      }
+      // 4. Subject Filter
+      if (historySubjectFilter !== 'All') {
+        if (ass.subjectId !== historySubjectFilter && ass.subjectCode !== historySubjectFilter) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [authorizedAssessments, historySearchQuery, historyTypeFilter, historySectionFilter, historySubjectFilter]);
+
   // 4. RESOLVE TARGET STUDENT FOR OFFICIAL MARKSHEET (Strict Isolation)
   // Student sees ONLY own marks. Admin NEVER receives another student's marks or selector.
   const isAuthorizedStaffForMarksheet = actualRole === 'faculty' || actualRole === 'hod';
   const activeStudentProfile = isRealStudent
-    ? { id: currentUser.id, name: currentUser.name, regId: currentUser.regId, department: currentUser.department }
+    ? { id: currentUser.id, name: currentUser.name, regId: currentUser.regId, department: currentUser.department, section: currentUser.section || currentUser.assignedSection }
     : actualRole === 'admin'
     ? null
     : isAuthorizedStaffForMarksheet
     ? enrolledStudents.find(s => s.id === selectedStudentId) || (enrolledStudents.length > 0 ? enrolledStudents[0] : null)
     : null;
 
-  // Authoritative marks strictly from studentMarks collection
+  // Authoritative marks strictly from studentMarks collection, filtered by role and subject authorization
   const displayedMarks = useMemo(() => {
     if (!activeStudentProfile) return [];
     const targetId = activeStudentProfile.id;
     const targetReg = activeStudentProfile.regId;
-    return studentMarks.filter(sm =>
+
+    const studentRecords = studentMarks.filter(sm =>
       Boolean(sm.studentId) && (sm.studentId === targetId || sm.studentId === targetReg)
     );
-  }, [studentMarks, activeStudentProfile]);
+
+    if (currentRole === 'admin') {
+      return studentRecords;
+    }
+
+    if (currentRole === 'hod') {
+      const deptCode = (currentUser.departmentCode || currentUser.department || '').trim().toLowerCase();
+      return studentRecords.filter(sm => {
+        const smDept = (sm.departmentCode || sm.departmentId || '').trim().toLowerCase();
+        return !deptCode || smDept.includes(deptCode) || deptCode.includes(smDept);
+      });
+    }
+
+    if (currentRole === 'faculty' || currentRole === 'lab_assistant') {
+      return studentRecords.filter(sm => {
+        const check = isSubjectSectionAuthorized(
+          currentUser,
+          currentRole,
+          sm.subjectId || sm.subjectCode,
+          sm.section || activeStudentProfile?.section,
+          subjects
+        );
+        return check.authorized;
+      });
+    }
+
+    return studentRecords;
+  }, [studentMarks, activeStudentProfile, currentRole, currentUser, subjects]);
 
   return (
     <div className="space-y-5">
@@ -425,7 +629,7 @@ export const MarksModule: React.FC = () => {
               activeTab === 'history' ? 'bg-[#1B8B67] text-white shadow-xs' : 'text-[#3D6052] hover:text-[#14382C]'
             }`}
           >
-            Assessment Records ({assessments.length})
+            Assessment Records ({authorizedAssessments.length})
           </button>
         </div>
       </div>
@@ -479,10 +683,10 @@ export const MarksModule: React.FC = () => {
                 <span>
                   Role: <strong>{currentRole.toUpperCase()}</strong> • Scope:{' '}
                   {currentRole === 'admin'
-                    ? 'Global (All Subjects)'
+                    ? 'Global (All Subjects & Sections)'
                     : currentRole === 'hod'
                     ? `Department (${currentUser.departmentCode || currentUser.department})`
-                    : `Assigned Subjects Only (${availableSubjects.length})`}
+                    : `Assigned Subjects Only (${availableSubjects.length}) • ${authorizedSections.join(', ')}`}
                 </span>
               </div>
             </div>
@@ -509,16 +713,24 @@ export const MarksModule: React.FC = () => {
 
                 {/* 2. Section */}
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Section</label>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    Section {authorizedSections.length > 0 ? `(${authorizedSections.length})` : ''}
+                  </label>
                   <select
                     value={selectedSection}
                     onChange={e => setSelectedSection(e.target.value)}
-                    className="w-full text-xs p-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] font-semibold text-slate-800 focus:bg-white focus:ring-1 focus:ring-[#4F46E5]"
+                    disabled={authorizedSections.length <= 1}
+                    className={`w-full text-xs p-2 rounded-md border border-[#E2E8F0] ${authorizedSections.length <= 1 ? 'bg-slate-100 text-slate-700 cursor-not-allowed' : 'bg-[#F8FAFC] text-slate-800 focus:bg-white'} font-semibold focus:ring-1 focus:ring-[#4F46E5]`}
                   >
-                    <option value="Section A">Section A</option>
-                    <option value="Section B">Section B</option>
-                    <option value="Section C">Section C</option>
-                    <option value="Section D">Section D</option>
+                    {authorizedSections.length === 0 ? (
+                      <option value="">No Authorized Sections</option>
+                    ) : (
+                      authorizedSections.map(sec => (
+                        <option key={sec} value={sec}>
+                          {sec}
+                        </option>
+                      ))
+                    )}
                   </select>
                 </div>
 
@@ -739,11 +951,17 @@ export const MarksModule: React.FC = () => {
                       <td colSpan={6} className="py-12 text-center text-slate-500">
                         <Award className="w-8 h-8 text-slate-300 mx-auto mb-2" />
                         <p className="font-semibold text-slate-700">
-                          {isStudent && !isRealStudent ? 'Role Simulation Mode — 0 Personal Marks' : '0 Assessment Marks Recorded'}
+                          {isStudent && !isRealStudent
+                            ? 'Role Simulation Mode — 0 Personal Marks'
+                            : currentRole === 'faculty'
+                            ? `0 Marks Recorded for Your Assigned Course (${availableSubjects.map(s => s.code).join(', ')})`
+                            : '0 Assessment Marks Recorded'}
                         </p>
                         <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto leading-relaxed">
                           {isStudent && !isRealStudent
                             ? 'Administrator preview session does not attach any student\'s personal assessment marks. To inspect an individual student\'s marks, navigate to Admin → Users & Students.'
+                            : currentRole === 'faculty'
+                            ? `Faculty members only see marks for courses and sections officially assigned to them. No assessment marks have been entered for ${activeStudentProfile?.name || 'this student'} in your assigned course yet.`
                             : `No assessment marks have been entered for ${activeStudentProfile?.name || 'this student'} in the database yet.`}
                         </p>
                       </td>
@@ -835,22 +1053,128 @@ export const MarksModule: React.FC = () => {
                 Conducted Assessment Records
               </h2>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                Institutional history of Minor 1, Minor 2, Mid Sem, and End Sem evaluations
+                {currentRole === 'admin'
+                  ? 'Institutional history across all academic departments and courses'
+                  : currentRole === 'hod'
+                  ? `Departmental evaluation history for ${currentUser.departmentCode || currentUser.department}`
+                  : `Evaluation history strictly isolated to your officially assigned subjects (${availableSubjects.length}) and authorized sections`}
               </p>
+            </div>
+
+            <div className="flex items-center gap-1.5 text-[10px] bg-slate-100 text-slate-700 px-2.5 py-1 rounded border border-slate-200">
+              <Lock className="w-3 h-3 text-slate-500" />
+              <span>
+                Scope: <strong>{currentRole.toUpperCase()}</strong> • {authorizedAssessments.length} Authorized Records
+              </span>
             </div>
           </div>
 
+          {/* Search & Filter Toolbar */}
+          <div className="p-3 bg-[#F8FAFC] border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
+              {/* Search input */}
+              <div className="relative flex-1 min-w-[180px]">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  placeholder="Search by course code, title, section, date..."
+                  value={historySearchQuery}
+                  onChange={e => setHistorySearchQuery(e.target.value)}
+                  className="w-full pl-8 pr-7 py-1.5 rounded-md border border-[#D9E6DE] bg-white text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-[#1B8B67]"
+                />
+                {historySearchQuery && (
+                  <button
+                    onClick={() => setHistorySearchQuery('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+
+              {/* Assessment Type Filter */}
+              <select
+                value={historyTypeFilter}
+                onChange={e => setHistoryTypeFilter(e.target.value as any)}
+                className="py-1.5 px-2.5 rounded-md border border-[#D9E6DE] bg-white text-xs text-slate-700 font-medium focus:outline-none"
+              >
+                <option value="All">All Assessment Types</option>
+                {VALID_ASSESSMENT_TYPES.map(t => (
+                  <option key={t} value={t}>{t}</option>
+                ))}
+              </select>
+
+              {/* Section Filter */}
+              <select
+                value={historySectionFilter}
+                onChange={e => setHistorySectionFilter(e.target.value)}
+                className="py-1.5 px-2.5 rounded-md border border-[#D9E6DE] bg-white text-xs text-slate-700 font-medium focus:outline-none"
+              >
+                <option value="All">All Sections</option>
+                <option value="Section A">Section A</option>
+                <option value="Section B">Section B</option>
+                <option value="Section C">Section C</option>
+                <option value="Section D">Section D</option>
+              </select>
+
+              {/* Subject Filter (if multiple assigned) */}
+              {availableSubjects.length > 1 && (
+                <select
+                  value={historySubjectFilter}
+                  onChange={e => setHistorySubjectFilter(e.target.value)}
+                  className="py-1.5 px-2.5 rounded-md border border-[#D9E6DE] bg-white text-xs text-slate-700 font-medium focus:outline-none max-w-[200px] truncate"
+                >
+                  <option value="All">All Assigned Courses</option>
+                  {availableSubjects.map(s => (
+                    <option key={s.id} value={s.id}>
+                      {s.code}: {s.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            <span className="text-[11px] text-slate-500 font-medium shrink-0">
+              Showing <strong>{filteredAssessments.length}</strong> of {authorizedAssessments.length} records
+            </span>
+          </div>
+
           <div className="divide-y divide-slate-100">
-            {assessments.length === 0 ? (
+            {authorizedAssessments.length === 0 ? (
               <div className="p-12 text-center text-slate-500">
                 <Award className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-                <p className="font-bold text-slate-800 text-sm">0 Assessment Records Conducted</p>
-                <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto">
-                  No Minor 1, Minor 2, Mid Sem, or End Sem assessments have been recorded yet. Faculty can enter marks in the "Enter / Update Marks" tab.
+                <p className="font-bold text-slate-800 text-sm">
+                  {currentRole === 'faculty'
+                    ? '0 Assessment Records for Your Assigned Subjects & Sections'
+                    : '0 Assessment Records Conducted'}
+                </p>
+                <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto leading-relaxed">
+                  {currentRole === 'faculty'
+                    ? availableSubjects.length === 0
+                      ? 'You currently have no course subjects assigned to you in the database. Open your Profile to assign your subject or contact your HOD.'
+                      : `No assessment records found for your authorized courses (${availableSubjects.map(s => s.code).join(', ')}). Switch to the "Enter / Update Marks" tab to evaluate student marks.`
+                    : 'No assessment records have been conducted yet. Authorized faculty can enter marks in the "Enter / Update Marks" tab.'}
                 </p>
               </div>
+            ) : filteredAssessments.length === 0 ? (
+              <div className="p-10 text-center text-slate-500">
+                <Search className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+                <p className="font-bold text-slate-700 text-xs">No matching assessment records found</p>
+                <p className="text-[11px] text-slate-400 mt-1">Try adjusting or clearing your search term and filters.</p>
+                <button
+                  onClick={() => {
+                    setHistorySearchQuery('');
+                    setHistoryTypeFilter('All');
+                    setHistorySectionFilter('All');
+                    setHistorySubjectFilter('All');
+                  }}
+                  className="mt-2 text-xs text-[#1B8B67] hover:underline font-semibold cursor-pointer"
+                >
+                  Clear all filters
+                </button>
+              </div>
             ) : (
-              assessments.map(ass => (
+              filteredAssessments.map(ass => (
                 <div key={ass.id} className="p-3.5 hover:bg-slate-50 text-xs">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div>
@@ -859,9 +1183,13 @@ export const MarksModule: React.FC = () => {
                           {ass.assessmentType}
                         </span>
                         <h3 className="font-semibold text-slate-900">{ass.subjectCode}: {ass.subjectName}</h3>
+                        <span className="px-1.5 py-0.2 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold">
+                          {ass.section}
+                        </span>
                       </div>
                       <p className="text-slate-500 mt-0.5 text-[11px]">
-                        Date: {ass.date} • Section: {ass.section} • Max Marks: {ass.maxMarks}
+                        Date: {ass.date} • Dept: {ass.departmentCode || 'CSE'} • Max Marks: {ass.maxMarks}
+                        {ass.facultyName && <> • Evaluated by: <strong className="text-slate-700">{ass.facultyName}</strong></>}
                         {ass.averageScore !== null && ass.averageScore !== undefined && (
                           <> • Class Average: <strong className="text-slate-800">{ass.averageScore} / {ass.maxMarks}</strong></>
                         )}

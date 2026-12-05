@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   Users,
   GraduationCap,
@@ -15,8 +15,10 @@ import {
   ArrowRight,
   TrendingUp,
   Shield,
+  ShieldCheck,
   Layers,
-  FileText
+  FileText,
+  CalendarCheck
 } from 'lucide-react';
 import { useAcademicData } from '../../context/AcademicDataContext';
 import { useAuth } from '../../context/AuthContext';
@@ -28,6 +30,8 @@ import {
   SmartTechBooksIllustration
 } from '../common/AcademicIllustrations';
 import { MetricValueSkeleton, TableRowsSkeleton } from '../common/LoadingSkeleton';
+import { useDynamicGreeting } from '../../lib/dynamicGreeting';
+import { getUnifiedStudents } from '../../lib/studentCalculations';
 
 interface AdminDashboardProps {
   onNavigate: (tab: NavTab) => void;
@@ -44,6 +48,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
     users,
     students,
     subjects,
+    attendanceSessions,
     labEquipment,
     loadingState,
     errorState
@@ -53,13 +58,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
 
   // Real dynamic counts from authoritative database
   const totalDepartments = departments.length;
-  const actualFacultyCount = users.filter(u => u.role === 'faculty' || u.role === 'hod').length;
-  const hodCount = users.filter(u => u.role === 'hod').length;
+  const actualFacultyCount = users.filter(u => (u.role === 'faculty' || u.role === 'hod') && u.status !== 'inactive').length;
+  const hodCount = users.filter(u => u.role === 'hod' && u.status !== 'inactive').length;
 
-  const studentIds = new Set<string>();
-  users.filter(u => u.role === 'student').forEach(u => studentIds.add(u.id || u.email));
-  students.forEach(s => studentIds.add(s.userId || s.id || s.email));
-  const actualStudentCount = studentIds.size;
+  // Genuine unified student records from database
+  const allUnifiedStudents = useMemo(() => {
+    return getUnifiedStudents(students, users, departments);
+  }, [students, users, departments]);
+
+  const actualStudentCount = allUnifiedStudents.length;
 
   const totalCirculars = announcements.length;
   const pendingQueries = queries.filter(q => q.status !== 'resolved');
@@ -76,12 +83,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
   });
   const syllabusPercentage = totalUnitsCount > 0
     ? Math.round((completedUnitsCount / totalUnitsCount) * 100)
-    : (totalSubjectsCount > 0 ? 68 : 0);
+    : 0;
 
   // Dynamic helper counts for department summary table
   const getDeptFacultyCount = (deptCode: string, deptName: string) => {
     return users.filter(
       u =>
+        u.status !== 'inactive' &&
         (u.role === 'faculty' || u.role === 'hod') &&
         (u.departmentCode?.toLowerCase() === deptCode.toLowerCase() ||
           u.department?.toLowerCase() === deptName.toLowerCase())
@@ -89,23 +97,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
   };
 
   const getDeptStudentCount = (deptCode: string, deptName: string) => {
-    const sIds = new Set<string>();
-    users
-      .filter(
-        u =>
-          u.role === 'student' &&
-          (u.departmentCode?.toLowerCase() === deptCode.toLowerCase() ||
-            u.department?.toLowerCase() === deptName.toLowerCase())
-      )
-      .forEach(u => sIds.add(u.id || u.email));
-    students
-      .filter(
-        s =>
-          s.departmentName?.toLowerCase() === deptName.toLowerCase() ||
-          s.departmentId?.toLowerCase().includes(deptCode.toLowerCase())
-      )
-      .forEach(s => sIds.add(s.userId || s.id || s.email));
-    return sIds.size;
+    const cUpper = deptCode.toUpperCase().trim();
+    const nLower = deptName.toLowerCase().trim();
+    return allUnifiedStudents.filter(st => {
+      const stCode = (st.departmentCode || '').toUpperCase().trim();
+      const stName = (st.departmentName || '').toLowerCase().trim();
+      return (
+        stCode === cUpper ||
+        (nLower && (stName.includes(nLower) || nLower.includes(stName)))
+      );
+    }).length;
   };
 
   const getDeptClassCount = (deptCode: string, deptId: string) => {
@@ -116,15 +117,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
     ).length;
   };
 
-  // Greeting based on real time
-  const getTimeGreeting = () => {
-    const hour = new Date().getHours();
-    if (hour < 12) return 'Good Morning';
-    if (hour < 17) return 'Good Afternoon';
-    return 'Good Evening';
-  };
-
-  const userDisplayName = currentUser?.name ? currentUser.name.split(' ')[0] : 'Administrator';
+  // Dynamic greeting based on real device local time
+  const { emoji: greetingEmoji, greeting: greetingText, displayName: userDisplayName } = useDynamicGreeting(
+    currentUser,
+    'Administrator'
+  );
 
   // Role Access Cards
   const roleCards: {
@@ -175,9 +172,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
       <div className="bg-gradient-to-r from-[#EBF5EF] via-[#EDF6F1] to-[#E5F2EA] border border-[#DCEBE2] rounded-2xl p-6 sm:p-7 relative overflow-hidden flex flex-col md:flex-row md:items-center justify-between gap-6 shadow-xs">
         <div className="z-10 max-w-xl">
           <div className="flex items-center gap-3">
-            <span className="text-3xl animate-bounce">👋</span>
+            <span className="text-3xl animate-bounce">{greetingEmoji}</span>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-[#14382C] tracking-tight">
-              {getTimeGreeting()}, {userDisplayName}
+              {greetingText}{userDisplayName ? `, ${userDisplayName}` : ''}
             </h1>
           </div>
           <p className="text-[#4D6D61] text-xs sm:text-sm mt-1.5 font-medium leading-relaxed">
@@ -467,9 +464,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                 <ChevronRight className="w-3.5 h-3.5 text-[#8AA79A] group-hover:text-[#1B8B67] group-hover:translate-x-0.5 transition-all" />
               </div>
 
-              {/* Card 4: Marks & Internal CIA */}
+              {/* Card 4: Marks & Internal CIA (Reports & Analytics) */}
               <div
-                onClick={() => onNavigate('marks')}
+                onClick={() => onNavigate('reports')}
                 className="p-3.5 rounded-xl border border-[#D9E6DE] hover:border-[#1B8B67] hover:bg-[#F9FCFA] transition-all cursor-pointer group flex items-center justify-between"
               >
                 <div className="flex items-center gap-3">
@@ -631,8 +628,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                 className="w-full py-2.5 px-4 rounded-xl border border-[#D9E6DE] bg-white hover:bg-[#F4F8F6] text-[#14382C] flex items-center justify-between font-semibold text-xs transition-colors cursor-pointer group"
               >
                 <div className="flex items-center gap-2.5">
-                  <TrendingUp className="w-4 h-4 text-[#1B8B67]" />
-                  <span>View Reports</span>
+                  <ShieldCheck className="w-4 h-4 text-[#1B8B67]" />
+                  <span>Accreditation & Audits</span>
                 </div>
                 <ChevronRight className="w-3.5 h-3.5 text-[#8AA79A] group-hover:translate-x-0.5 transition-transform" />
               </button>
@@ -657,67 +654,54 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
             </div>
 
             <div className="space-y-3 mt-3">
-              {/* Activity item 1 */}
-              <div className="flex items-start gap-3 text-xs">
-                <div className="w-7 h-7 rounded-full bg-[#E0F2FE] text-[#0284C7] flex items-center justify-center shrink-0 mt-0.5">
-                  <GraduationCap className="w-3.5 h-3.5" />
+              {announcements.slice(0, 2).map((anc) => (
+                <div key={anc.id} className="flex items-start gap-3 text-xs">
+                  <div className="w-7 h-7 rounded-full bg-[#E0F2FE] text-[#0284C7] flex items-center justify-center shrink-0 mt-0.5">
+                    <Megaphone className="w-3.5 h-3.5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="font-semibold text-[#14382C] leading-snug">Circular: {anc.title}</p>
+                    <p className="text-[11px] text-[#527568] leading-tight truncate">{anc.category || 'Institutional Notice'} • {anc.date || 'Recent'}</p>
+                  </div>
+                  <span className="text-[10px] text-[#8AA79A] shrink-0 font-medium">Notice</span>
                 </div>
-                <div className="min-w-0 flex-1">
-                  <p className="font-semibold text-[#14382C] leading-snug">New circular published</p>
-                  <p className="text-[11px] text-[#527568] leading-tight">Academic Calendar 2026–27</p>
-                </div>
-                <span className="text-[10px] text-[#8AA79A] shrink-0 font-medium">2h ago</span>
-              </div>
+              ))}
 
-              {/* Activity item 2 */}
-              <div className="flex items-start gap-3 text-xs">
-                <div className="w-7 h-7 rounded-full bg-[#FEF3C7] text-[#D97706] flex items-center justify-center shrink-0 mt-0.5">
-                  <Building2 className="w-3.5 h-3.5" />
+              {attendanceSessions.slice(0, 2).map((sess) => (
+                <div key={sess.id} className="flex items-start gap-3 text-xs">
+                  <div className="w-7 h-7 rounded-full bg-[#D1FAE5] text-[#059669] flex items-center justify-center shrink-0 mt-0.5">
+                    <CalendarCheck className="w-3.5 h-3.5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="font-semibold text-[#14382C] leading-snug">Attendance Logged: {sess.subjectCode}</p>
+                    <p className="text-[11px] text-[#527568] leading-tight">
+                      Section {sess.section} • {sess.presentCount || 0} Present ({sess.date})
+                    </p>
+                  </div>
+                  <span className="text-[10px] text-[#8AA79A] shrink-0 font-medium">{sess.slot || 'Lecture'}</span>
                 </div>
-                <div className="min-w-0 flex-1">
-                  <p className="font-semibold text-[#14382C] leading-snug">Department created</p>
-                  <p className="text-[11px] text-[#527568] leading-tight">
-                    {departments[0]?.name ? `${departments[0].code} Department` : 'Academic Branch'}
-                  </p>
-                </div>
-                <span className="text-[10px] text-[#8AA79A] shrink-0 font-medium">4h ago</span>
-              </div>
+              ))}
 
-              {/* Activity item 3 */}
-              <div className="flex items-start gap-3 text-xs">
-                <div className="w-7 h-7 rounded-full bg-[#D1FAE5] text-[#059669] flex items-center justify-center shrink-0 mt-0.5">
-                  <Users className="w-3.5 h-3.5" />
+              {departments.length > 0 && (
+                <div className="flex items-start gap-3 text-xs">
+                  <div className="w-7 h-7 rounded-full bg-[#FEF3C7] text-[#D97706] flex items-center justify-center shrink-0 mt-0.5">
+                    <Building2 className="w-3.5 h-3.5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="font-semibold text-[#14382C] leading-snug">Active Academic Department</p>
+                    <p className="text-[11px] text-[#527568] leading-tight">
+                      {departments[0]?.code} — {departments[0]?.name}
+                    </p>
+                  </div>
+                  <span className="text-[10px] text-[#8AA79A] shrink-0 font-medium">Core</span>
                 </div>
-                <div className="min-w-0 flex-1">
-                  <p className="font-semibold text-[#14382C] leading-snug">New student added</p>
-                  <p className="text-[11px] text-[#527568] leading-tight">Roll No: 525077 (EEE)</p>
-                </div>
-                <span className="text-[10px] text-[#8AA79A] shrink-0 font-medium">5h ago</span>
-              </div>
+              )}
 
-              {/* Activity item 4 */}
-              <div className="flex items-start gap-3 text-xs">
-                <div className="w-7 h-7 rounded-full bg-[#EDE9FE] text-[#7C3AED] flex items-center justify-center shrink-0 mt-0.5">
-                  <Users className="w-3.5 h-3.5" />
+              {announcements.length === 0 && attendanceSessions.length === 0 && departments.length === 0 && (
+                <div className="text-center py-6 text-xs text-[#6F8B7F]">
+                  No recent institutional activities logged yet.
                 </div>
-                <div className="min-w-0 flex-1">
-                  <p className="font-semibold text-[#14382C] leading-snug">Faculty assigned</p>
-                  <p className="text-[11px] text-[#527568] leading-tight">Dr. R. Kumar → EEE (HOD)</p>
-                </div>
-                <span className="text-[10px] text-[#8AA79A] shrink-0 font-medium">6h ago</span>
-              </div>
-
-              {/* Activity item 5 */}
-              <div className="flex items-start gap-3 text-xs">
-                <div className="w-7 h-7 rounded-full bg-[#E0E7FF] text-[#4F46E5] flex items-center justify-center shrink-0 mt-0.5">
-                  <Megaphone className="w-3.5 h-3.5" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="font-semibold text-[#14382C] leading-snug">System update</p>
-                  <p className="text-[11px] text-[#527568] leading-tight">Syllabus data synced successfully</p>
-                </div>
-                <span className="text-[10px] text-[#8AA79A] shrink-0 font-medium">8h ago</span>
-              </div>
+              )}
             </div>
           </div>
 

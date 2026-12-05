@@ -45,6 +45,8 @@ export interface UserProfile {
   assignedSubjectCode?: string;
   assignedSubjectIds?: string[];
   assignedSubjectNames?: string[];
+  assignedSubjectCodes?: string[];
+  teachingAssignments?: FacultyTeachingAssignment[];
   hasCompletedSubjectOnboarding?: boolean;
   assignedYear?: string | number;
   assignedSection?: string;
@@ -139,12 +141,17 @@ export interface DepartmentInfo {
   status?: 'active' | 'inactive';
 }
 
+export type TopicCoverageStatus = 'not_started' | 'in_progress' | 'completed';
+
 export interface SyllabusTopic {
   id: string;
   title: string;
   description?: string;
+  subunit?: string;
+  subtopics?: string[];
   hours: number;
   completed: boolean;
+  status?: TopicCoverageStatus;
   completionDate?: string;
 }
 
@@ -157,6 +164,32 @@ export interface SyllabusUnit {
   completedHours: number;
   isCompleted: boolean;
   topics: SyllabusTopic[];
+}
+
+export interface SyllabusMetadata {
+  extractedSubjectName?: string;
+  additionalInfo?: string;
+  sourceImageUrl?: string;
+  sourceImageName?: string;
+  lastExtractedAt?: string;
+  updatedBy?: string;
+}
+
+export interface FacultyTeachingAssignment {
+  subjectId: string;
+  subjectCode: string;
+  subjectName: string;
+  departmentCode: string;
+  semester: number;
+  academicYear: string;
+  section: string; // e.g. "Section A", "Section B"
+  isApproved?: boolean;
+  assignedAt?: string;
+}
+
+export interface SectionFacultyAssignment {
+  facultyId: string;
+  facultyName: string;
 }
 
 export interface Subject {
@@ -178,7 +211,9 @@ export interface Subject {
   totalHoursPlanned: number;
   hoursConducted: number;
   units: SyllabusUnit[];
+  syllabusMetadata?: SyllabusMetadata;
   status: 'on_track' | 'behind_schedule' | 'completed';
+  sectionFaculty?: Record<string, SectionFacultyAssignment>; // Section specific teacher assignments (e.g. { "A": { facultyId, facultyName }, "B": { ... } })
 }
 
 export interface StudentAttendanceStatus {
@@ -233,6 +268,22 @@ export interface StudentSubjectAttendance {
   facultyName: string;
   lastAttended?: string;
   status?: 'safe' | 'warning' | 'critical';
+}
+
+export interface PersonalAttendanceRecord {
+  id: string;
+  sessionId?: string;
+  date: string;
+  slot: string;
+  subjectId?: string;
+  subjectCode: string;
+  subjectName: string;
+  facultyId?: string;
+  facultyName: string;
+  status: 'present' | 'absent' | 'late';
+  section?: string;
+  semester?: number;
+  topicCovered?: string;
 }
 
 export type AssessmentType = 'Minor 1' | 'Minor 2' | 'Mid Sem' | 'End Sem';
@@ -385,6 +436,13 @@ export interface AppNotification {
   title: string;
   message: string;
   type: 'info' | 'alert' | 'warning' | 'success';
+  priority?: 'urgent' | 'high' | 'normal' | 'low';
+  department?: string;
+  category?: string;
+  attachmentName?: string;
+  attachmentUrl?: string;
+  validUntil?: string;
+  deadline?: string;
   isRead: boolean;
   linkTab?: string;
   relatedEntity?: 'query' | 'attendance' | 'timetable' | 'marks' | 'announcement';
@@ -415,7 +473,9 @@ export interface Announcement {
   content: string;
   category: 'urgent' | 'academic' | 'exam' | 'event' | 'circular';
   targetAudience: 'all' | 'faculty' | 'students' | 'lab';
+  priority?: 'urgent' | 'high' | 'normal' | 'low';
   department?: string;
+  departmentCode?: string;
   authorName: string;
   authorRole: string;
   authorId?: string;
@@ -423,6 +483,8 @@ export interface Announcement {
   isPinned: boolean;
   attachmentName?: string;
   attachmentUrl?: string;
+  validUntil?: string;
+  deadline?: string;
 }
 
 export interface LabEquipment {
@@ -493,3 +555,102 @@ export interface MasterNote {
   updatedAt?: any;
   visibility?: 'college_wide' | 'department_only';
 }
+
+export interface AccreditationEvidence {
+  id: string;
+  title: string;
+  fileName: string;
+  fileSize?: number;
+  fileType?: string;
+  fileUrl: string;
+  storagePath?: string;
+  uploadedBy: string;
+  uploadedByName: string;
+  uploadedByRole: string;
+  department?: string;
+  uploadedAt: string;
+  linkedCriterionId?: string;
+  linkedCycleId?: string;
+  linkedAuditId?: string;
+  verificationStatus: 'pending' | 'verified' | 'rejected';
+  verifiedBy?: string;
+  verifiedByName?: string;
+  verifiedAt?: string;
+  verificationRemarks?: string;
+}
+
+export interface AccreditationCriterion {
+  id: string;
+  code: string;
+  title: string;
+  description?: string;
+  weightage?: number;
+  department?: string;
+  assignedTo?: string;
+  assignedToName?: string;
+  status: 'pending' | 'in_progress' | 'submitted' | 'verified' | 'non_compliant';
+  verifiedBy?: string;
+  verifiedAt?: string;
+  verificationNotes?: string;
+  requiredDocuments: string[];
+  evidenceFiles?: AccreditationEvidence[];
+  deadline?: string;
+  score?: number;
+}
+
+export interface AccreditationCycle {
+  id: string;
+  name: string;
+  framework: 'NAAC' | 'NBA' | 'ABET' | 'NIRF' | 'ISO' | 'AICTE' | 'CUSTOM';
+  customFrameworkName?: string;
+  academicYear: string;
+  startDate: string;
+  endDate: string;
+  description?: string;
+  status: 'draft' | 'active' | 'in_review' | 'completed' | 'archived';
+  departments: string[];
+  criteria: AccreditationCriterion[];
+  createdAt: string;
+  updatedAt?: any;
+  createdBy: string;
+  createdByName: string;
+}
+
+export interface CorrectiveAction {
+  id: string;
+  findingDescription: string;
+  actionRequired: string;
+  assignedTo: string;
+  assignedToName: string;
+  dueDate: string;
+  status: 'open' | 'in_progress' | 'submitted_for_verification' | 'closed';
+  resolutionNotes?: string;
+  evidenceFiles?: AccreditationEvidence[];
+  verifiedBy?: string;
+  verifiedAt?: string;
+  closedAt?: string;
+}
+
+export interface InternalAudit {
+  id: string;
+  title: string;
+  auditNumber: string;
+  scope: 'academic' | 'laboratory' | 'infrastructure' | 'administrative' | 'compliance';
+  department: string;
+  departmentCode?: string;
+  auditorId: string;
+  auditorName: string;
+  auditDate: string;
+  dueDate?: string;
+  status: 'planned' | 'in_progress' | 'completed' | 'overdue';
+  summary?: string;
+  findings: string[];
+  correctiveActions: CorrectiveAction[];
+  evidenceFiles?: AccreditationEvidence[];
+  accreditationCycleId?: string;
+  createdAt: string;
+  updatedAt?: any;
+  createdBy: string;
+  createdByName: string;
+}
+
