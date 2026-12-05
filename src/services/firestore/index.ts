@@ -16,4 +16,6 @@ export * from './timetables';
 export * from './batches';
 export * from './notes';
 export * from './mentorNotes';
+export * from './accreditation';
+export * from './audits';
 export * from './seed';

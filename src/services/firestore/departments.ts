@@ -14,6 +14,7 @@ import { db, sanitizeForFirestore } from '../../lib/firebase';
 import { DepartmentInfo } from '../../types';
 import { handleFirestoreError, OperationType } from '../../lib/errors';
 import { logAuditEvent } from './auditLogs';
+import { assertValidPhoneNumber } from '../../lib/phoneValidation';
 
 const COLLECTION = 'departments';
 
@@ -78,6 +79,10 @@ export async function saveDepartment(dept: DepartmentInfo): Promise<void> {
 }
 
 export async function createDepartment(deptData: Omit<DepartmentInfo, 'id'> & { id?: string }): Promise<DepartmentInfo> {
+  if (deptData.phone !== undefined && deptData.phone !== '') {
+    assertValidPhoneNumber(deptData.phone, 'Phone number', false);
+  }
+
   const id = deptData.id || `dept-${deptData.code.toLowerCase().replace(/[^a-z0-9]/g, '') || Date.now()}`;
   const fullDept: DepartmentInfo = {
     id,
@@ -127,6 +132,10 @@ export async function updateDepartment(
   deptId: string,
   data: Partial<DepartmentInfo>
 ): Promise<void> {
+  if (data.phone !== undefined && data.phone !== '') {
+    assertValidPhoneNumber(data.phone, 'Phone number', false);
+  }
+
   const path = `${COLLECTION}/${deptId}`;
   try {
     const docRef = doc(db, COLLECTION, deptId);

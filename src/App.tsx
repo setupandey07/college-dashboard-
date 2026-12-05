@@ -9,6 +9,7 @@ import { LoginPage } from './components/auth/LoginPage';
 import { VerifyingScreen } from './components/auth/VerifyingScreen';
 import { CompleteProfilePage } from './components/auth/CompleteProfilePage';
 import { UserRole } from './types';
+import { ShieldAlert } from 'lucide-react';
 
 // Dashboards
 import { AdminDashboard } from './components/dashboard/AdminDashboard';
@@ -34,6 +35,7 @@ import { ProfileModule } from './components/modules/ProfileModule';
 import { FloatingStudyCompanion } from './components/companion/FloatingStudyCompanion';
 import { ClassroomsModule } from './components/modules/ClassroomsModule';
 import { MentorInsightModule } from './components/modules/MentorInsightModule';
+import { AllocatedCoursesModule } from './components/modules/AllocatedCoursesModule';
 import { UrgentNoticeModal } from './components/common/UrgentNoticeModal';
 
 const AppContent: React.FC = () => {
@@ -41,6 +43,16 @@ const AppContent: React.FC = () => {
   const [currentTab, setCurrentTab] = useState<NavTab>('dashboard');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [syllabusSubjectId, setSyllabusSubjectId] = useState<string | undefined>(undefined);
+  const [allocatedCourseSubjectId, setAllocatedCourseSubjectId] = useState<string | undefined>(undefined);
+
+  const handleNavigate = (tab: NavTab, options?: { subjectId?: string }) => {
+    if (tab === 'syllabus') {
+      setSyllabusSubjectId(options?.subjectId);
+    } else if (tab === 'allocated_courses') {
+      setAllocatedCourseSubjectId(options?.subjectId);
+    }
+    setCurrentTab(tab);
+  };
 
   // 1. Direct URL Protection & Synchronization
   useEffect(() => {
@@ -82,16 +94,20 @@ const AppContent: React.FC = () => {
   // Tab permissions validation when role changes (e.g. Admin visiting Student view)
   useEffect(() => {
     const roleAllowedTabs: Record<UserRole, NavTab[]> = {
-      admin: ['dashboard', 'classrooms', 'marks', 'notes', 'syllabus', 'workload', 'departments', 'users', 'queries', 'innovation', 'mentor_insight', 'reports', 'announcements', 'lab_ops', 'profile'],
-      hod: ['dashboard', 'classrooms', 'attendance', 'marks', 'notes', 'syllabus', 'workload', 'departments', 'users', 'queries', 'innovation', 'mentor_insight', 'reports', 'announcements', 'lab_ops', 'profile'],
-      faculty: ['dashboard', 'classrooms', 'attendance', 'marks', 'notes', 'syllabus', 'workload', 'queries', 'innovation', 'mentor_insight', 'reports', 'announcements', 'lab_ops', 'profile'],
-      lab_assistant: ['dashboard', 'classrooms', 'attendance', 'marks', 'notes', 'syllabus', 'lab_ops', 'queries', 'innovation', 'mentor_insight', 'announcements', 'profile'],
+      admin: ['dashboard', 'classrooms', 'notes', 'syllabus', 'workload', 'departments', 'users', 'queries', 'innovation', 'mentor_insight', 'reports', 'announcements', 'lab_ops', 'profile'],
+      hod: ['dashboard', 'classrooms', 'notes', 'syllabus', 'workload', 'departments', 'users', 'queries', 'innovation', 'mentor_insight', 'reports', 'announcements', 'lab_ops', 'profile'],
+      faculty: ['dashboard', 'allocated_courses', 'classrooms', 'attendance', 'marks', 'notes', 'syllabus', 'workload', 'queries', 'innovation', 'mentor_insight', 'announcements', 'lab_ops', 'profile'],
+      lab_assistant: ['dashboard', 'allocated_courses', 'classrooms', 'attendance', 'notes', 'syllabus', 'lab_ops', 'queries', 'innovation', 'mentor_insight', 'announcements', 'profile'],
       student: ['dashboard', 'classrooms', 'attendance', 'marks', 'notes', 'syllabus', 'queries', 'innovation', 'mentor_insight', 'announcements', 'profile']
     };
 
     const allowed = roleAllowedTabs[currentRole] || [];
     if (!allowed.includes(currentTab)) {
-      setCurrentTab('dashboard');
+      if ((currentRole === 'admin' || currentRole === 'hod') && (currentTab === 'attendance' || currentTab === 'marks')) {
+        setCurrentTab('reports');
+      } else {
+        setCurrentTab('dashboard');
+      }
     }
   }, [currentRole, currentTab]);
 
@@ -142,7 +158,7 @@ const AppContent: React.FC = () => {
       case 'faculty':
         return (
           <FacultyDashboard
-            onNavigate={setCurrentTab}
+            onNavigate={handleNavigate}
             onOpenAiAssistant={() => window.dispatchEvent(new Event('open-study-companion'))}
           />
         );
@@ -165,6 +181,13 @@ const AppContent: React.FC = () => {
     switch (currentTab) {
       case 'dashboard':
         return renderDashboard();
+      case 'allocated_courses':
+        return (
+          <AllocatedCoursesModule
+            initialSubjectId={allocatedCourseSubjectId}
+            onNavigate={handleNavigate}
+          />
+        );
       case 'classrooms':
         return (
           <ClassroomsModule
@@ -205,6 +228,19 @@ const AppContent: React.FC = () => {
       case 'innovation':
         return <InnovationHubModule />;
       case 'reports':
+        if (currentRole !== 'admin' && currentRole !== 'hod') {
+          return (
+            <div className="bg-white p-8 rounded-2xl border border-red-200 text-center space-y-3 m-6 shadow-xs">
+              <div className="w-12 h-12 rounded-full bg-red-50 text-red-600 flex items-center justify-center mx-auto">
+                <ShieldAlert className="w-6 h-6" />
+              </div>
+              <h2 className="text-base font-bold text-slate-900">Access Restricted</h2>
+              <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
+                Institutional Reports & Analytics are reserved for authorized Department Heads and Institutional Administrators only.
+              </p>
+            </div>
+          );
+        }
         return <ReportsModule />;
       case 'announcements':
         return <AnnouncementsModule />;
@@ -224,7 +260,7 @@ const AppContent: React.FC = () => {
       {/* Light Mint-Sage Institutional Sidebar */}
       <Sidebar
         currentTab={currentTab}
-        onSelectTab={setCurrentTab}
+        onSelectTab={(tab) => handleNavigate(tab)}
         isMobileOpen={isMobileMenuOpen}
         onCloseMobile={() => setIsMobileMenuOpen(false)}
       />
@@ -237,7 +273,7 @@ const AppContent: React.FC = () => {
         {/* Institutional Header */}
         <Header
           currentTab={currentTab}
-          onSelectTab={setCurrentTab}
+          onSelectTab={(tab) => handleNavigate(tab)}
           onOpenAiAssistant={() => window.dispatchEvent(new Event('open-study-companion'))}
           onNavigateToProfile={() => setCurrentTab('profile')}
           onOpenMobileMenu={() => setIsMobileMenuOpen(true)}

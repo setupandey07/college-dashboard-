@@ -29,6 +29,12 @@ import { UserProfile, UserRole } from '../../types';
 import { updateUserProfile } from '../../services/firestore/users';
 import { updateStudentProfile } from '../../services/firestore/students';
 import { compareRollNumbers } from '../../lib/academicSort';
+import {
+  sanitizePhoneInput,
+  validatePhoneNumber,
+  handlePhoneKeyDown,
+  isValid10DigitPhone
+} from '../../lib/phoneValidation';
 
 export const UsersModule: React.FC = () => {
   const { currentUser, currentRole } = useAuth();
@@ -53,12 +59,22 @@ export const UsersModule: React.FC = () => {
   const [isPurging, setIsPurging] = useState(false);
   const [notification, setNotification] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
+  const isAdmin = currentRole === 'admin';
+  const isHod = currentRole === 'hod';
+
   // HOD Scoping Helpers
   const hodDeptCode = (currentUser?.departmentCode || '').toUpperCase().trim();
   const hodDeptName = (currentUser?.department || '').toLowerCase().trim();
+  const isHodAssigned = Boolean(
+    hodDeptCode &&
+    hodDeptCode !== 'UNASSIGNED' &&
+    hodDeptName &&
+    hodDeptName !== 'unassigned department'
+  );
 
   const isUserInHodDept = (u: UserProfile) => {
     if (currentRole !== 'hod') return true;
+    if (!isHodAssigned) return false;
     const uCode = (u.departmentCode || '').toUpperCase().trim();
     const uDept = (u.department || '').toLowerCase().trim();
     return (
@@ -142,6 +158,10 @@ export const UsersModule: React.FC = () => {
 
   const handleSaveAllocations = async () => {
     if (!inspectingUser) return;
+    if (isHod && !isUserInHodDept(inspectingUser)) {
+      showNotification('error', 'Access Denied: HOD may only assign courses to faculty in their own department.');
+      return;
+    }
     try {
       setIsSavingSubjects(true);
       await assignFacultySubjects(inspectingUser.id, selectedSubjectIds);
@@ -162,14 +182,32 @@ export const UsersModule: React.FC = () => {
 
   const handleSaveInspectUser = async () => {
     if (!inspectingUser) return;
-    if (currentRole === 'hod' && !isUserInHodDept(inspectingUser)) {
-      showNotification('error', 'Access Denied: HOD cannot modify user records of another department.');
+    if (!isAdmin) {
+      showNotification('error', 'Security Policy Violation: Only the Institutional Administrator can modify user accounts or identity.');
+      setIsEditingUser(false);
       return;
     }
+
+    if (editFormData.phone.trim()) {
+      const pRes = validatePhoneNumber(editFormData.phone, 'Phone number', true);
+      if (!pRes.isValid) {
+        showNotification('error', pRes.error || 'Phone number must be exactly 10 digits.');
+        return;
+      }
+    }
+
+    if (inspectingUser.role === 'student' && editFormData.parentPhone.trim()) {
+      const parRes = validatePhoneNumber(editFormData.parentPhone, 'Phone number', false);
+      if (!parRes.isValid) {
+        showNotification('error', parRes.error || 'Phone number must be exactly 10 digits.');
+        return;
+      }
+    }
+
     setIsSavingUser(true);
     try {
       // HOD cannot reassign someone outside their department
-      const effectiveDeptCode = currentRole === 'hod'
+      const effectiveDeptCode = (currentRole as string) === 'hod'
         ? (hodDeptCode || currentUser?.departmentCode || inspectingUser.departmentCode)
         : editFormData.departmentCode;
 
@@ -266,37 +304,41 @@ export const UsersModule: React.FC = () => {
 
   const handleCreateUser = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isAdmin) {
+      showNotification('error', 'Security Policy Violation: Only the Institutional Administrator can enroll or create user accounts.');
+      return;
+    }
+
     if (!name.trim() || !email.trim()) {
       showNotification('error', 'Name and email are required.');
       return;
     }
 
-    // HOD cannot create users in other departments or elevate to Admin/HOD
-    const effectiveDeptCode = currentRole === 'hod'
-      ? (hodDeptCode || currentUser?.departmentCode || 'EEE')
-      : (selectedDeptCode || 'UNASSIGNED');
+    const phoneRes = validatePhoneNumber(phone, 'Phone number', true);
+    if (!phoneRes.isValid) {
+      showNotification('error', phoneRes.error || 'Phone number must be exactly 10 digits.');
+      return;
+    }
+
+    const effectiveDeptCode = selectedDeptCode || 'UNASSIGNED';
     const deptInfo = departments.find(d => d.code === effectiveDeptCode);
     const deptName = deptInfo ? deptInfo.name : (effectiveDeptCode || 'Unassigned Department');
     const deptCode = deptInfo ? deptInfo.code : (effectiveDeptCode || 'UNASSIGNED');
     const semNum = Number(semester) || 0;
 
-    const assignedRole = currentRole === 'hod' && (role === 'admin' || role === 'hod')
-      ? 'student'
-      : role;
-
     addNewUser({
       name: name.trim(),
       email: email.trim().toLowerCase(),
-      role: assignedRole,
+      role: role,
       department: deptName,
       departmentCode: deptCode,
       avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
-      phone: phone || '+91 98000 00000',
+      phone: phoneRes.normalized || phone.trim(),
       regId: regId || (deptCode !== 'UNASSIGNED' ? `USN-${deptCode}-${Date.now().toString().slice(-4)}` : `USN-${Date.now().toString().slice(-4)}`),
-      designation: designation || (assignedRole === 'student' ? (semNum > 0 && deptCode !== 'UNASSIGNED' ? `B.Tech ${deptCode} Sem ${semNum}` : 'Student (Unassigned)') : 'Faculty Member'),
-      semester: assignedRole === 'student' ? (semNum > 0 ? semNum : undefined) : undefined,
-      section: assignedRole === 'student' ? (section || undefined) : undefined,
-      currentAcademicYear: assignedRole === 'student' ? (currentAcademicYear || undefined) : undefined,
+      designation: designation || (role === 'student' ? (semNum > 0 && deptCode !== 'UNASSIGNED' ? `B.Tech ${deptCode} Sem ${semNum}` : 'Student (Unassigned)') : 'Faculty Member'),
+      semester: role === 'student' ? (semNum > 0 ? semNum : undefined) : undefined,
+      section: role === 'student' ? (section || undefined) : undefined,
+      currentAcademicYear: role === 'student' ? (currentAcademicYear || undefined) : undefined,
       joiningYear: '2026',
       status: 'active'
     });
@@ -304,9 +346,10 @@ export const UsersModule: React.FC = () => {
     setIsAddModalOpen(false);
     setName('');
     setEmail('');
+    setPhone('');
     setRegId('');
     setDesignation('');
-    setSelectedDeptCode(currentRole === 'hod' ? (currentUser?.departmentCode || '') : '');
+    setSelectedDeptCode(departments[0]?.code || '');
     setCurrentAcademicYear('');
     setSemester(0);
     setSection('');
@@ -314,16 +357,16 @@ export const UsersModule: React.FC = () => {
   };
 
   const handleDeleteUser = async (userId: string) => {
-    // Critical Admin Protection: Prevent deletion of Admin accounts at application level
-    const target = users.find(u => u.id === userId);
-    if (userId === 'u-admin-1' || target?.role === 'admin' || target?.email?.toLowerCase().includes('admin@')) {
-      showNotification('error', 'CRITICAL SECURITY VIOLATION: Institutional Administrator accounts cannot be deleted.');
+    if (!isAdmin) {
+      showNotification('error', 'Security Policy Violation: Only the Institutional Administrator can delete user accounts.');
       setDeleteConfirmId(null);
       return;
     }
 
-    if (currentRole === 'hod' && target && !isUserInHodDept(target)) {
-      showNotification('error', 'Access Denied: HOD cannot delete users outside their own department.');
+    // Critical Admin Protection: Prevent deletion of Admin accounts at application level
+    const target = users.find(u => u.id === userId);
+    if (userId === 'u-admin-1' || target?.role === 'admin' || target?.email?.toLowerCase().includes('admin@')) {
+      showNotification('error', 'CRITICAL SECURITY VIOLATION: Institutional Administrator accounts cannot be deleted.');
       setDeleteConfirmId(null);
       return;
     }
@@ -338,6 +381,10 @@ export const UsersModule: React.FC = () => {
   };
 
   const handlePurgeDemoUsers = async () => {
+    if (!isAdmin) {
+      showNotification('error', 'Security Policy Violation: Only the Institutional Administrator can purge demo users.');
+      return;
+    }
     setIsPurging(true);
     try {
       await purgeDemoUsers();
@@ -384,30 +431,38 @@ export const UsersModule: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          {users.length > 0 && (
-            <button
-              onClick={handlePurgeDemoUsers}
-              disabled={isPurging}
-              className="px-3.5 py-2 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-              title="Remove all pre-seeded demo users from database"
-            >
-              <Trash2 className="w-3.5 h-3.5 text-red-600" />
-              <span>{isPurging ? 'Purging...' : 'Remove Demo Users'}</span>
-            </button>
-          )}
+        {isAdmin ? (
+          <div className="flex items-center gap-2">
+            {users.length > 0 && (
+              <button
+                onClick={handlePurgeDemoUsers}
+                disabled={isPurging}
+                className="px-3.5 py-2 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                title="Remove all pre-seeded demo users from database"
+              >
+                <Trash2 className="w-3.5 h-3.5 text-red-600" />
+                <span>{isPurging ? 'Purging...' : 'Remove Demo Users'}</span>
+              </button>
+            )}
 
-          <button
-            onClick={() => {
-              if (departments.length > 0) setSelectedDeptCode(departments[0].code);
-              setIsAddModalOpen(true);
-            }}
-            className="px-4 py-2 rounded-xl bg-[#1B8B67] hover:bg-[#167557] text-white font-bold text-xs flex items-center gap-1.5 transition-all shadow-xs cursor-pointer active:scale-95"
-          >
-            <Plus className="w-4 h-4 text-emerald-100" />
-            <span>Enroll New Member</span>
-          </button>
-        </div>
+            <button
+              onClick={() => {
+                if (departments.length > 0) setSelectedDeptCode(departments[0].code);
+                setIsAddModalOpen(true);
+              }}
+              className="px-4 py-2 rounded-xl bg-[#1B8B67] hover:bg-[#167557] text-white font-bold text-xs flex items-center gap-1.5 transition-all shadow-xs cursor-pointer active:scale-95"
+            >
+              <Plus className="w-4 h-4 text-emerald-100" />
+              <span>Enroll New Member</span>
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2">
+            <span className="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-700 font-semibold text-xs border border-slate-200">
+              Department Scoped (Read-Only Identity)
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Filter and Search */}
@@ -540,16 +595,15 @@ export const UsersModule: React.FC = () => {
                             <ShieldCheck className="w-3 h-3 text-indigo-600" />
                             Protected
                           </span>
-                        ) : (
+                        ) : isAdmin ? (
                           <button
                             onClick={() => setDeleteConfirmId(user.id)}
-                            disabled={currentRole === 'hod' && !isUserInHodDept(user)}
-                            className="p-1 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                            className="p-1 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
                             title="Delete user"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
-                        )}
+                        ) : null}
                       </div>
                     </td>
                   </tr>
@@ -714,6 +768,32 @@ export const UsersModule: React.FC = () => {
                 </div>
               </div>
 
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  Contact Phone Number <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="tel"
+                  inputMode="numeric"
+                  placeholder="9876543210"
+                  maxLength={10}
+                  value={phone}
+                  onChange={e => setPhone(sanitizePhoneInput(e.target.value))}
+                  onKeyDown={handlePhoneKeyDown}
+                  className={`w-full p-2 rounded border text-xs font-medium ${
+                    phone && !isValid10DigitPhone(phone)
+                      ? 'border-red-500 bg-red-50/20'
+                      : 'border-[#E2E8F0] bg-[#F8FAFC]'
+                  }`}
+                  required
+                />
+                {phone && !isValid10DigitPhone(phone) && (
+                  <p className="text-[10px] text-red-600 mt-1 font-medium">
+                    Phone number must be exactly 10 digits.
+                  </p>
+                )}
+              </div>
+
               {role === 'student' && (
                 <div className="p-3 bg-indigo-50/50 rounded-lg border border-indigo-100 space-y-2">
                   <span className="text-[11px] font-bold text-indigo-900 block">Class Assignment</span>
@@ -774,7 +854,9 @@ export const UsersModule: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-3.5 py-1.5 rounded-md bg-[#0F172A] hover:bg-slate-800 text-white font-semibold cursor-pointer"
+                  disabled={!name.trim() || !email.trim() || !isValid10DigitPhone(phone)}
+                  title={!isValid10DigitPhone(phone) ? 'Phone number must be exactly 10 digits.' : undefined}
+                  className="px-3.5 py-1.5 rounded-md bg-[#0F172A] hover:bg-slate-800 text-white font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   Enroll Member
                 </button>
@@ -901,13 +983,15 @@ export const UsersModule: React.FC = () => {
                 <div className="space-y-4 text-xs">
                   <div className="flex items-center justify-between pb-2 border-b border-slate-100">
                     <span className="font-bold text-slate-800 text-sm">Official Record Metadata</span>
-                    <button
-                      onClick={() => setIsEditingUser(!isEditingUser)}
-                      className="px-2.5 py-1 rounded border border-[#E2E8F0] hover:bg-slate-50 font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Edit3 className="w-3.5 h-3.5 text-indigo-600" />
-                      {isEditingUser ? 'Cancel Edit' : 'Edit Member Details'}
-                    </button>
+                    {isAdmin && (
+                      <button
+                        onClick={() => setIsEditingUser(!isEditingUser)}
+                        className="px-2.5 py-1 rounded border border-[#E2E8F0] hover:bg-slate-50 font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5 text-indigo-600" />
+                        {isEditingUser ? 'Cancel Edit' : 'Edit Member Details'}
+                      </button>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -976,12 +1060,27 @@ export const UsersModule: React.FC = () => {
                     <div>
                       <label className="block text-[11px] font-bold text-slate-600 mb-1">Contact Phone</label>
                       {isEditingUser ? (
-                        <input
-                          type="text"
-                          value={editFormData.phone}
-                          onChange={e => setEditFormData({ ...editFormData, phone: e.target.value })}
-                          className="w-full p-2 rounded border border-[#E2E8F0] bg-white text-xs font-medium"
-                        />
+                        <div>
+                          <input
+                            type="tel"
+                            inputMode="numeric"
+                            placeholder="9876543210"
+                            maxLength={10}
+                            value={editFormData.phone}
+                            onChange={e => setEditFormData({ ...editFormData, phone: sanitizePhoneInput(e.target.value) })}
+                            onKeyDown={handlePhoneKeyDown}
+                            className={`w-full p-2 rounded border text-xs font-medium ${
+                              editFormData.phone && !isValid10DigitPhone(editFormData.phone)
+                                ? 'border-red-500 bg-red-50/20'
+                                : 'border-[#E2E8F0] bg-white'
+                            }`}
+                          />
+                          {editFormData.phone && !isValid10DigitPhone(editFormData.phone) && (
+                            <p className="text-[10px] text-red-600 mt-0.5 font-medium">
+                              Phone number must be exactly 10 digits.
+                            </p>
+                          )}
+                        </div>
                       ) : (
                         <div className="p-2 rounded bg-slate-50 border border-slate-200 text-slate-800 font-medium">
                           {inspectingUser.phone || 'Not Provided'}
@@ -1098,12 +1197,27 @@ export const UsersModule: React.FC = () => {
                         <div>
                           <label className="block text-[11px] font-bold text-slate-600 mb-1">Parent Emergency Phone</label>
                           {isEditingUser ? (
-                            <input
-                              type="text"
-                              value={editFormData.parentPhone}
-                              onChange={e => setEditFormData({ ...editFormData, parentPhone: e.target.value })}
-                              className="w-full p-2 rounded border border-[#E2E8F0] bg-white text-xs font-medium"
-                            />
+                            <div>
+                              <input
+                                type="tel"
+                                inputMode="numeric"
+                                placeholder="9876543210"
+                                maxLength={10}
+                                value={editFormData.parentPhone}
+                                onChange={e => setEditFormData({ ...editFormData, parentPhone: sanitizePhoneInput(e.target.value) })}
+                                onKeyDown={handlePhoneKeyDown}
+                                className={`w-full p-2 rounded border text-xs font-medium ${
+                                  editFormData.parentPhone && !isValid10DigitPhone(editFormData.parentPhone)
+                                    ? 'border-red-500 bg-red-50/20'
+                                    : 'border-[#E2E8F0] bg-white'
+                                }`}
+                              />
+                              {editFormData.parentPhone && !isValid10DigitPhone(editFormData.parentPhone) && (
+                                <p className="text-[10px] text-red-600 mt-0.5 font-medium">
+                                  Phone number must be exactly 10 digits.
+                                </p>
+                              )}
+                            </div>
                           ) : (
                             <div className="p-2 rounded bg-slate-50 border border-slate-200 text-slate-800 font-medium">
                               {inspectingUser.parentPhone || 'Not Provided'}
@@ -1124,8 +1238,18 @@ export const UsersModule: React.FC = () => {
                       </button>
                       <button
                         onClick={handleSaveInspectUser}
-                        disabled={isSavingUser}
-                        className="px-4 py-1.5 rounded-md bg-[#0F172A] hover:bg-slate-800 text-white font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        disabled={
+                          isSavingUser ||
+                          Boolean(editFormData.phone.trim() && !isValid10DigitPhone(editFormData.phone)) ||
+                          Boolean(editFormData.parentPhone.trim() && !isValid10DigitPhone(editFormData.parentPhone))
+                        }
+                        title={
+                          (editFormData.phone.trim() && !isValid10DigitPhone(editFormData.phone)) ||
+                          (editFormData.parentPhone.trim() && !isValid10DigitPhone(editFormData.parentPhone))
+                            ? 'Phone number must be exactly 10 digits.'
+                            : undefined
+                        }
+                        className="px-4 py-1.5 rounded-md bg-[#0F172A] hover:bg-slate-800 text-white font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         <Save className="w-3.5 h-3.5 text-amber-400" />
                         {isSavingUser ? 'Saving...' : 'Save Updates'}

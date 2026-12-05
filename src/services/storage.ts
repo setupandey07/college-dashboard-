@@ -1,16 +1,27 @@
-import { getStorage, ref, uploadString, uploadBytes, getDownloadURL } from 'firebase/storage';
-import app from '../lib/firebase';
+import {
+  ref,
+  uploadString,
+  uploadBytes,
+  getDownloadURL,
+  deleteObject
+} from 'firebase/storage';
+import { storage } from '../lib/firebase';
 
-export const storage = getStorage(app);
+export { storage };
 
 /**
- * Uploads attendance session class photo evidence to Firebase Storage
- * with automatic fallback to data URL for seamless reliability.
+ * Uploads attendance session class photo evidence to Firebase Storage.
+ * Throws a clear Error if upload fails to prevent saving massive Base64 Data URLs into Firestore.
  */
 export async function uploadAttendancePhoto(
   photoData: string | File,
   sessionId: string
 ): Promise<string> {
+  // If photoData is already a remote URL (e.g., viewing or editing an existing saved session), preserve it as-is
+  if (typeof photoData === 'string' && (photoData.startsWith('http://') || photoData.startsWith('https://'))) {
+    return photoData;
+  }
+
   const cleanSessionId = sessionId.replace(/[^a-zA-Z0-9_-]/g, '_');
   const path = `attendance_evidence/${cleanSessionId}_${Date.now()}.jpg`;
 
@@ -20,8 +31,6 @@ export async function uploadAttendancePhoto(
     if (typeof photoData === 'string') {
       if (photoData.startsWith('data:')) {
         await uploadString(storageRef, photoData, 'data_url');
-      } else if (photoData.startsWith('http://') || photoData.startsWith('https://')) {
-        return photoData;
       } else {
         await uploadString(storageRef, photoData);
       }
@@ -31,23 +40,15 @@ export async function uploadAttendancePhoto(
 
     const downloadUrl = await getDownloadURL(storageRef);
     return downloadUrl;
-  } catch (storageError) {
-    console.warn('[Storage] Upload note (falling back to data URL payload):', storageError);
-    if (typeof photoData === 'string') {
-      return photoData;
-    }
-    return new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onloadend = () => resolve((reader.result as string) || '');
-      reader.onerror = () => resolve('');
-      reader.readAsDataURL(photoData);
-    });
+  } catch (storageError: any) {
+    console.error('[Storage] Attendance photo upload failed:', storageError);
+    throw new Error(`Failed to upload attendance photo to Firebase Storage: ${storageError?.message || 'Storage error'}`);
   }
 }
 
 /**
- * Uploads a Unit study note document to Firebase Storage
- * with automatic fallback to data URL for dev/offline resilience.
+ * Uploads a Unit study note document to Firebase Storage.
+ * Returns valid download URL and storagePath for deletion.
  */
 export async function uploadUnitNoteFile(
   file: File,
@@ -58,6 +59,11 @@ export async function uploadUnitNoteFile(
     unitId?: string;
   }
 ): Promise<{ downloadUrl: string; storagePath: string }> {
+  const maxSizeBytes = 25 * 1024 * 1024;
+  if (file.size > maxSizeBytes) {
+    throw new Error(`File size (${(file.size / (1024 * 1024)).toFixed(1)}MB) exceeds maximum permitted limit of 25MB.`);
+  }
+
   const cleanDept = (metadata.departmentId || 'dept').replace(/[^a-zA-Z0-9_-]/g, '_');
   const cleanClass = (metadata.classroomId || 'classroom').replace(/[^a-zA-Z0-9_-]/g, '_');
   const cleanSub = (metadata.subjectId || 'subject').replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -71,15 +77,9 @@ export async function uploadUnitNoteFile(
     await uploadBytes(storageRef, file);
     const downloadUrl = await getDownloadURL(storageRef);
     return { downloadUrl, storagePath };
-  } catch (storageError) {
-    console.warn('[Storage] Firebase storage upload failed, using client data URL fallback:', storageError);
-    const dataUrl = await new Promise<string>((resolve) => {
-      const reader = new FileReader();
-      reader.onloadend = () => resolve((reader.result as string) || '');
-      reader.onerror = () => resolve('');
-      reader.readAsDataURL(file);
-    });
-    return { downloadUrl: dataUrl, storagePath: '' };
+  } catch (storageError: any) {
+    console.error('[Storage] Unit study note upload failed:', storageError);
+    throw new Error(`Failed to upload study note to Firebase Storage: ${storageError?.message || 'Storage upload error'}`);
   }
 }
 
@@ -89,10 +89,89 @@ export async function uploadUnitNoteFile(
 export async function deleteUnitNoteFile(storagePath?: string): Promise<void> {
   if (!storagePath) return;
   try {
-    const { deleteObject } = await import('firebase/storage');
     const storageRef = ref(storage, storagePath);
     await deleteObject(storageRef);
   } catch (err) {
     console.warn('[Storage] File delete notice (may have already been deleted):', err);
   }
+}
+
+/**
+ * Uploads an accreditation or audit evidence document to Firebase Storage
+ * with validation on file size.
+ */
+export async function uploadAccreditationDocument(
+  file: File,
+  metadata: {
+    cycleId?: string;
+    criterionId?: string;
+    auditId?: string;
+    department?: string;
+  }
+): Promise<{ downloadUrl: string; storagePath: string; fileName: string; fileSize: number; fileType: string }> {
+  const maxSizeBytes = 25 * 1024 * 1024;
+  if (file.size > maxSizeBytes) {
+    throw new Error(`File size (${(file.size / (1024 * 1024)).toFixed(1)}MB) exceeds maximum permitted limit of 25MB.`);
+  }
+
+  const cleanDept = (metadata.department || 'general').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const cleanCycle = (metadata.cycleId || 'cycle').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const cleanCrit = (metadata.criterionId || metadata.auditId || 'evidence').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const cleanFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+
+  const storagePath = `accreditation_evidence/${cleanDept}/${cleanCycle}/${cleanCrit}/${Date.now()}_${cleanFileName}`;
+
+  try {
+    const storageRef = ref(storage, storagePath);
+    await uploadBytes(storageRef, file);
+    const downloadUrl = await getDownloadURL(storageRef);
+    return {
+      downloadUrl,
+      storagePath,
+      fileName: file.name,
+      fileSize: file.size,
+      fileType: file.type || 'application/octet-stream'
+    };
+  } catch (storageError: any) {
+    console.error('[Storage] Accreditation document upload failed:', storageError);
+    throw new Error(`Failed to upload accreditation document to Firebase Storage: ${storageError?.message || 'Storage upload error'}`);
+  }
+}
+
+export async function deleteAccreditationDocument(storagePath?: string): Promise<void> {
+  if (!storagePath) return;
+  try {
+    const storageRef = ref(storage, storagePath);
+    await deleteObject(storageRef);
+  } catch (err) {
+    console.warn('[Storage] Accreditation document delete notice:', err);
+  }
+}
+
+/**
+ * Uploads an authorized teacher's syllabus source image (JPG/JPEG/PNG) to Firebase Storage.
+ */
+export async function uploadSyllabusImage(
+  file: File,
+  subjectId: string
+): Promise<{ downloadUrl: string; storagePath: string }> {
+  const maxSizeBytes = 10 * 1024 * 1024;
+  if (file.size > maxSizeBytes) {
+    throw new Error('Syllabus image exceeds 10 MB maximum size limit.');
+  }
+
+  const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png'];
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+  if (!allowedTypes.includes(file.type.toLowerCase()) && !['jpg', 'jpeg', 'png'].includes(ext)) {
+    throw new Error('Unsupported format. Only JPG, JPEG, and PNG images are allowed.');
+  }
+
+  const cleanSub = subjectId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const cleanFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const storagePath = `syllabus_images/${cleanSub}/${Date.now()}_${cleanFileName}`;
+
+  const storageRef = ref(storage, storagePath);
+  await uploadBytes(storageRef, file);
+  const downloadUrl = await getDownloadURL(storageRef);
+  return { downloadUrl, storagePath };
 }

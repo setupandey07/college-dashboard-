@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   BookOpenCheck,
   CheckCircle2,
@@ -28,12 +28,25 @@ import {
   File,
   RefreshCw,
   Eye,
-  Paperclip
+  Paperclip,
+  Check,
+  Circle,
+  Calendar
 } from 'lucide-react';
 import { useAcademicData } from '../../context/AcademicDataContext';
 import { useAuth } from '../../context/AuthContext';
-import { Subject, SyllabusUnit, SyllabusTopic, MasterNote, MaterialType } from '../../types';
+import {
+  Subject,
+  SyllabusUnit,
+  SyllabusTopic,
+  SyllabusMetadata,
+  TopicCoverageStatus,
+  MasterNote,
+  MaterialType
+} from '../../types';
 import { uploadUnitNoteFile, deleteUnitNoteFile } from '../../services/storage';
+import { isSubjectOperationAuthorized, getAllocatedSubjectsForTeacher } from '../../lib/subjectSecurity';
+import { SmartSyllabusUploadModal } from './SmartSyllabusUploadModal';
 
 const SUPPORTED_EXTENSIONS = ['pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx', 'png', 'jpg', 'jpeg', 'webp', 'txt'];
 const DANGEROUS_EXTENSIONS = ['exe', 'bat', 'cmd', 'sh', 'vbs', 'js', 'mjs', 'ts', 'py', 'apk', 'bin', 'msi', 'dll', 'com', 'scr'];
@@ -89,10 +102,13 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
     updateNote,
     deleteNote,
     toggleSyllabusTopic,
+    updateSyllabusTopicStatus,
     createSubject,
     updateSubject,
     updateSubjectUnits,
-    deleteSubject
+    deleteSubject,
+    loadingState,
+    errorState
   } = useAcademicData();
 
   const isAdmin = currentRole === 'admin';
@@ -109,33 +125,44 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
     if (currentUser?.assignedSubjectId) {
       ids.add(currentUser.assignedSubjectId);
     }
+    if (Array.isArray(currentUser?.teachingAssignments)) {
+      currentUser.teachingAssignments.forEach(ta => {
+        if (ta.subjectId) ids.add(ta.subjectId);
+        if (ta.subjectCode) ids.add(ta.subjectCode);
+      });
+    }
     return ids;
   }, [currentUser]);
 
   // Authoritative subjects accessible to the current role (Strict Role & Department Isolation)
   const accessibleSubjects = React.useMemo(() => {
     if (isAdmin) {
-      return subjects;
+      return subjects || [];
     }
     if (isHod) {
       const hodDeptCode = (currentUser?.departmentCode || '').toUpperCase().trim();
       const hodDeptName = (currentUser?.department || '').toLowerCase().trim();
-      return subjects.filter(s => {
+      const matchedDept = (departments || []).find(
+        d => (hodDeptCode && d.code?.toUpperCase() === hodDeptCode) ||
+             (hodDeptName && d.name?.toLowerCase() === hodDeptName) ||
+             (hodDeptCode && d.name?.toUpperCase().includes(hodDeptCode))
+      );
+      const targetCode = matchedDept?.code?.toUpperCase() || hodDeptCode;
+      const targetName = matchedDept?.name?.toLowerCase() || hodDeptName;
+
+      return (subjects || []).filter(s => {
         const subDeptCode = (s.departmentCode || '').toUpperCase().trim();
         const subDeptName = (s.department || '').toLowerCase().trim();
-        return (hodDeptCode && subDeptCode === hodDeptCode) || (hodDeptName && (subDeptName === hodDeptName || subDeptName.includes(hodDeptName)));
+        return (
+          (targetCode && subDeptCode === targetCode) ||
+          (targetName && subDeptName === targetName) ||
+          (targetCode && subDeptName.includes(targetCode.toLowerCase())) ||
+          (targetName && subDeptName.includes(targetName))
+        );
       });
     }
     if (isFaculty || isLabAssistant) {
-      const userDeptCode = (currentUser?.departmentCode || '').toUpperCase().trim();
-      const userDeptName = (currentUser?.department || '').toLowerCase().trim();
-      return subjects.filter(s => {
-        const isAssigned = facultyAssignedIds.has(s.id) || facultyAssignedIds.has(s.code) || s.facultyId === currentUser?.id;
-        const subDeptCode = (s.departmentCode || '').toUpperCase().trim();
-        const subDeptName = (s.department || '').toLowerCase().trim();
-        const isDeptMatch = !userDeptCode || subDeptCode === userDeptCode || subDeptName === userDeptName;
-        return isAssigned && isDeptMatch;
-      });
+      return getAllocatedSubjectsForTeacher(currentUser, subjects || [], departments);
     }
     if (currentRole === 'student' || actualRole === 'student') {
       const stuDeptCode = (currentUser?.departmentCode || '').toUpperCase().trim();
@@ -143,16 +170,27 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
       // Block students with unassigned department from viewing other departments' courses
       if (!stuDeptCode && !stuDeptName) return [];
 
+      const matchedDept = (departments || []).find(
+        d => (stuDeptCode && d.code?.toUpperCase() === stuDeptCode) ||
+             (stuDeptName && d.name?.toLowerCase() === stuDeptName)
+      );
+      const targetCode = matchedDept?.code?.toUpperCase() || stuDeptCode;
+      const targetName = matchedDept?.name?.toLowerCase() || stuDeptName;
+
       const stuSem = currentUser?.semester ? Number(currentUser.semester) : undefined;
       const stuYear = currentUser?.currentAcademicYear
         ? Number(currentUser.currentAcademicYear.charAt(0))
         : (stuSem ? Math.ceil(stuSem / 2) : undefined);
       const stuSec = (currentUser?.section || '').replace(/^Section\s+/i, '').trim().toUpperCase();
 
-      return subjects.filter(s => {
+      return (subjects || []).filter(s => {
         const subDeptCode = (s.departmentCode || '').toUpperCase().trim();
         const subDeptName = (s.department || '').toLowerCase().trim();
-        const isDeptMatch = (stuDeptCode && subDeptCode === stuDeptCode) || (stuDeptName && (subDeptName === stuDeptName || subDeptName.includes(stuDeptName)));
+        const isDeptMatch =
+          (targetCode && subDeptCode === targetCode) ||
+          (targetName && subDeptName === targetName) ||
+          (targetCode && subDeptName.includes(targetCode.toLowerCase())) ||
+          (targetName && subDeptName.includes(targetName));
         if (!isDeptMatch) return false;
 
         // Semester-level isolation takes precedence to prevent leaking future semester courses
@@ -162,22 +200,41 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
         const subYear = s.year || (s.semester ? Math.ceil(s.semester / 2) : undefined);
         if (stuYear && subYear && subYear !== stuYear) return false;
 
-        // Section isolation: allow shared courses (ALL) or matching class section
+        // Section isolation: allow shared courses (ALL), matching class section, or section-assigned faculty
         const subSec = (s.section || '').replace(/^Section\s+/i, '').trim().toUpperCase();
-        if (stuSec && subSec && subSec !== 'ALL' && subSec !== stuSec) return false;
+        if (stuSec && subSec && subSec !== 'ALL' && subSec !== stuSec && !s.sectionFaculty?.[stuSec]) {
+          // Shared curriculum for the same department and semester is accessible across sections
+          if (!s.semester || !stuSem || s.semester !== stuSem) return false;
+        }
 
         return true;
       });
     }
     return [];
-  }, [subjects, isAdmin, isHod, isFaculty, isLabAssistant, currentRole, actualRole, currentUser, facultyAssignedIds]);
+  }, [subjects, departments, isAdmin, isHod, isFaculty, isLabAssistant, currentRole, actualRole, currentUser, facultyAssignedIds]);
 
-  // Filter States
-  const [filterDept, setFilterDept] = useState<string>(initialDept || 'all');
-  const [filterYear, setFilterYear] = useState<string>('all');
+  // Filter States: Department, Semester, Section, Search (Academic Year is derived from Semester)
+  const [filterDept, setFilterDept] = useState<string>(
+    initialDept || (isHod && currentUser?.departmentCode ? currentUser.departmentCode : 'all')
+  );
   const [filterSem, setFilterSem] = useState<string>('all');
   const [filterSection, setFilterSection] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+
+  // Keep HOD strictly locked to their department code
+  useEffect(() => {
+    if (isHod && currentUser?.departmentCode && (filterDept === 'all' || filterDept !== currentUser.departmentCode)) {
+      setFilterDept(currentUser.departmentCode);
+    }
+  }, [isHod, currentUser?.departmentCode]);
+
+  // Automatically derive academic year internally from selected semester:
+  // Sem 1 & 2 -> 1st Year (1), Sem 3 & 4 -> 2nd Year (2), Sem 5 & 6 -> 3rd Year (3), Sem 7 & 8 -> 4th Year (4)
+  const derivedYear = useMemo(() => {
+    if (filterSem === 'all') return 'all';
+    const semNum = Number(filterSem);
+    return semNum > 0 ? Math.ceil(semNum / 2) : 'all';
+  }, [filterSem]);
 
   // Selected active subject for Syllabus Builder
   const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(initialSubjectId || null);
@@ -186,9 +243,9 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
     if (initialSubjectId) {
       setSelectedSubjectId(initialSubjectId);
       setFilterDept('all');
-      setFilterYear('all');
       setFilterSem('all');
       setFilterSection('all');
+      setSearchQuery('');
     }
   }, [initialSubjectId]);
 
@@ -204,9 +261,11 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
   const [isTopicModalOpen, setIsTopicModalOpen] = useState(false);
   const [activeUnitIdForTopic, setActiveUnitIdForTopic] = useState<string | null>(null);
   const [editingTopic, setEditingTopic] = useState<{ topic: SyllabusTopic; unitId: string } | null>(null);
+  const [isSmartUploadOpen, setIsSmartUploadOpen] = useState(false);
 
   const [notification, setNotification] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [togglingTopicId, setTogglingTopicId] = useState<string | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<{ type: 'subject' | 'unit' | 'topic'; id: string; parentId?: string } | null>(null);
 
   // Subject Form State
@@ -263,27 +322,74 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
 
   // Filter matching subjects dynamically from authoritative accessible subjects
   const matchingSubjects = accessibleSubjects.filter(sub => {
-    const matchDept = filterDept === 'all' ||
-      sub.department.toLowerCase().trim() === filterDept.toLowerCase().trim() ||
-      departments.find(d => d.code === filterDept)?.name.toLowerCase().trim() === sub.department.toLowerCase().trim();
+    const subDeptName = (sub.department || '').toLowerCase().trim();
+    const subDeptCode = (sub.departmentCode || '').toUpperCase().trim();
+    const filterDeptNorm = filterDept.toLowerCase().trim();
 
-    const matchYear = filterYear === 'all' ||
-      sub.year === Number(filterYear) ||
-      (sub.semester && Math.ceil(sub.semester / 2) === Number(filterYear));
+    const matchDept = filterDept === 'all' ||
+      subDeptName === filterDeptNorm ||
+      (subDeptCode && subDeptCode === filterDept.toUpperCase()) ||
+      departments.find(d => d.code === filterDept)?.name.toLowerCase().trim() === subDeptName;
 
     const matchSem = filterSem === 'all' || sub.semester === Number(filterSem);
+
+    // Automatic derived year consistency
+    const matchYear = derivedYear === 'all' ||
+      !sub.year ||
+      sub.year === derivedYear;
 
     const normFilterSec = filterSection.replace(/^Section\s+/i, '').trim().toUpperCase();
     const normSubSec = (sub.section || '').replace(/^Section\s+/i, '').trim().toUpperCase();
     const matchSection = filterSection === 'all' || normSubSec === normFilterSec;
 
     const matchSearch = !searchQuery.trim() ||
-      sub.code.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      sub.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (sub.code || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (sub.name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
       (sub.description && sub.description.toLowerCase().includes(searchQuery.toLowerCase()));
 
-    return matchDept && matchYear && matchSem && matchSection && matchSearch;
+    return matchDept && matchSem && matchYear && matchSection && matchSearch;
   });
+
+  // Dynamic available sections based on Department and Semester (and derived year)
+  const availableSectionOptions = React.useMemo(() => {
+    const secSet = new Set<string>();
+    const derivedYrNumber = filterSem !== 'all' ? Math.ceil(Number(filterSem) / 2) : null;
+    const derivedYrLabel = derivedYrNumber
+      ? `${derivedYrNumber}${derivedYrNumber === 1 ? 'st' : derivedYrNumber === 2 ? 'nd' : derivedYrNumber === 3 ? 'rd' : 'th'} Year`
+      : null;
+
+    // From sections database
+    (sections || []).forEach(sec => {
+      if (sec.status === 'inactive') return;
+      if (filterDept !== 'all' && sec.departmentCode && sec.departmentCode.toUpperCase() !== filterDept.toUpperCase()) return;
+      if (derivedYrLabel && sec.academicYear && sec.academicYear !== derivedYrLabel) return;
+      const clean = (sec.sectionName || '').replace(/^Section\s+/i, '').trim();
+      if (clean) secSet.add(clean);
+    });
+
+    // From accessible subjects
+    (accessibleSubjects || []).forEach(sub => {
+      const isDeptMatch = filterDept === 'all' ||
+        sub.departmentCode?.toUpperCase() === filterDept.toUpperCase() ||
+        (sub.department || '').toLowerCase().trim() === filterDept.toLowerCase().trim();
+      if (!isDeptMatch) return;
+      if (filterSem !== 'all' && sub.semester !== Number(filterSem)) return;
+      const clean = (sub.section || '').replace(/^Section\s+/i, '').trim();
+      if (clean && clean.toUpperCase() !== 'ALL') secSet.add(clean);
+    });
+
+    if (secSet.size === 0) {
+      return ['A', 'B', 'C'];
+    }
+    return Array.from(secSet).sort();
+  }, [sections, accessibleSubjects, filterDept, filterSem]);
+
+  // Reset section if previous selection is no longer valid for chosen department/semester
+  React.useEffect(() => {
+    if (filterSection !== 'all' && !availableSectionOptions.includes(filterSection)) {
+      setFilterSection('all');
+    }
+  }, [filterDept, filterSem, availableSectionOptions, filterSection]);
 
   // Keep selected subject valid
   React.useEffect(() => {
@@ -294,41 +400,28 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
     } else {
       setSelectedSubjectId(null);
     }
-  }, [accessibleSubjects, filterDept, filterYear, filterSem, filterSection, searchQuery]);
+  }, [accessibleSubjects, filterDept, filterSem, filterSection, searchQuery, derivedYear]);
 
-  const activeSubject = ((currentRole === 'student' || actualRole === 'student') ? accessibleSubjects : subjects).find(s => s.id === selectedSubjectId) || matchingSubjects[0] || null;
+  const activeSubject = accessibleSubjects.find(s => s.id === selectedSubjectId) || matchingSubjects[0] || null;
 
-  // Authoritative check if activeSubject is authorized for the current user
-  const isSubjectAuthorized = React.useMemo(() => {
+  // Check if activeSubject is viewable by the current user within their departmental/student curriculum
+  const isSubjectViewable = React.useMemo(() => {
     if (!activeSubject) return false;
     if (isAdmin) return true;
-    if (isHod) {
-      const hodDeptCode = (currentUser?.departmentCode || '').toUpperCase().trim();
-      const hodDeptName = (currentUser?.department || '').toLowerCase().trim();
-      const subDeptCode = (activeSubject.departmentCode || '').toUpperCase().trim();
-      const subDeptName = (activeSubject.department || '').toLowerCase().trim();
-      return (hodDeptCode && subDeptCode === hodDeptCode) || (hodDeptName && (subDeptName === hodDeptName || subDeptName.includes(hodDeptName)));
-    }
-    if (isFaculty || isLabAssistant) {
-      const userDeptCode = (currentUser?.departmentCode || '').toUpperCase().trim();
-      const userDeptName = (currentUser?.department || '').toLowerCase().trim();
-      const subDeptCode = (activeSubject.departmentCode || '').toUpperCase().trim();
-      const subDeptName = (activeSubject.department || '').toLowerCase().trim();
-      const isDeptMatch = !userDeptCode || subDeptCode === userDeptCode || subDeptName === userDeptName;
-      const isAssigned = facultyAssignedIds.has(activeSubject.id) || facultyAssignedIds.has(activeSubject.code) || activeSubject.facultyId === currentUser?.id;
-      return isDeptMatch && isAssigned;
-    }
-    if (currentRole === 'student' || actualRole === 'student') {
-      return accessibleSubjects.some(s => s.id === activeSubject.id);
-    }
-    return true;
-  }, [activeSubject, isAdmin, isHod, isFaculty, isLabAssistant, currentRole, actualRole, currentUser, facultyAssignedIds, accessibleSubjects]);
+    return accessibleSubjects.some(s => s.id === activeSubject.id);
+  }, [activeSubject, isAdmin, accessibleSubjects]);
 
-  const canEditCoverage = (isAdmin || isHod || isFaculty || isLabAssistant) && isSubjectAuthorized;
+  // Authoritative check if activeSubject can be edited by current user (Teacher-Specific Syllabus Edit Authorization)
+  const canEditSyllabus = React.useMemo(() => {
+    if (!activeSubject) return false;
+    return isSubjectOperationAuthorized(currentUser, currentRole, activeSubject.id, subjects).authorized;
+  }, [activeSubject, currentUser, currentRole, subjects]);
+
+  const canEditCoverage = canEditSyllabus;
 
   // Strict role permissions for uploading/managing study notes:
   // - Students: Strictly read-only
-  // - Faculty: Authorized assigned subjects/classrooms only
+  // - Faculty: Authorized assigned subjects only
   // - HOD: Department-wide subjects only
   // - Admin: All
   const canManageNotes = React.useMemo(() => {
@@ -378,7 +471,10 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
   const activeMetrics = computeSubjectMetrics(activeSubject);
 
   const toggleUnitExpand = (unitId: string) => {
-    setExpandedUnitId(prev => ({ ...prev, [unitId]: !prev[unitId] }));
+    setExpandedUnitId(prev => {
+      const currentlyExpanded = prev[unitId] !== false;
+      return { ...prev, [unitId]: !currentlyExpanded };
+    });
   };
 
   // Open Subject Modal (Create or Edit)
@@ -421,7 +517,7 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
     setIsSubmitting(true);
     try {
       const assignedFac = facultyUsers.find(f => f.id === subFacultyId);
-      const facName = assignedFac?.name || currentUser.name;
+      const facName = assignedFac?.name || currentUser?.name || 'Course Faculty';
 
       if (editingSubject) {
         await updateSubject(editingSubject.id, {
@@ -433,7 +529,7 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
           section: subSection,
           credits: Number(subCredits),
           type: subType,
-          facultyId: assignedFac?.id || currentUser.id,
+          facultyId: assignedFac?.id || currentUser?.id || 'faculty',
           facultyName: facName,
           description: subDescription.trim()
         });
@@ -450,7 +546,7 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
           section: subSection,
           credits: Number(subCredits),
           type: subType,
-          facultyId: assignedFac?.id || currentUser.id,
+          facultyId: assignedFac?.id || currentUser?.id || 'faculty',
           facultyName: facName,
           description: subDescription.trim(),
           totalHoursPlanned: 45,
@@ -530,7 +626,7 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
       setIsUnitModalOpen(false);
       showNotification('success', editingUnit ? 'Unit updated.' : 'Unit added to syllabus builder.');
     } catch (err: any) {
-      showNotification('error', 'Failed to save unit.');
+      showNotification('error', err?.message || 'Failed to save unit.');
     } finally {
       setIsSubmitting(false);
     }
@@ -562,7 +658,7 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
 
     setIsSubmitting(true);
     try {
-      const updatedUnits = activeSubject.units.map(unit => {
+      const updatedUnits = (activeSubject.units || []).map(unit => {
         if (unit.id !== activeUnitIdForTopic) return unit;
 
         let topics = [...(unit.topics || [])];
@@ -602,22 +698,67 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
       await updateSubjectUnits(activeSubject.id, updatedUnits);
       setIsTopicModalOpen(false);
       showNotification('success', editingTopic ? 'Topic updated.' : 'Topic added to unit syllabus.');
-    } catch (err) {
-      showNotification('error', 'Failed to save topic.');
+    } catch (err: any) {
+      showNotification('error', err?.message || 'Failed to save topic.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  // Topic Completion Toggle
+  // Topic Completion Toggle (Requirements 3 & 5)
   const handleToggleTopic = async (unitId: string, topicId: string, currentCompleted: boolean) => {
-    if (!activeSubject || !canEditCoverage) return;
+    if (!activeSubject || !canEditCoverage || togglingTopicId) return;
+    setTogglingTopicId(topicId);
     try {
       await toggleSyllabusTopic(activeSubject.id, unitId, topicId, !currentCompleted);
-      showNotification('success', !currentCompleted ? 'Topic marked as completed.' : 'Topic marked as pending.');
-    } catch (err) {
-      showNotification('error', 'Failed to update topic status.');
+      showNotification(
+        'success',
+        !currentCompleted ? 'Topic marked as Completed.' : 'Topic marked as Not Started.'
+      );
+    } catch (err: any) {
+      showNotification('error', err?.message || 'Failed to update topic status in database.');
+    } finally {
+      setTogglingTopicId(null);
     }
+  };
+
+  // Topic 3-State Coverage Status Handler (Not Started / In Progress / Completed)
+  const handleTopicStatusChange = async (
+    unitId: string,
+    topicId: string,
+    nextStatus: TopicCoverageStatus
+  ) => {
+    if (!activeSubject || !canEditCoverage || togglingTopicId) return;
+    setTogglingTopicId(topicId);
+    try {
+      await updateSyllabusTopicStatus(activeSubject.id, unitId, topicId, nextStatus);
+      const label =
+        nextStatus === 'completed'
+          ? 'Completed'
+          : nextStatus === 'in_progress'
+          ? 'In Progress'
+          : 'Not Started';
+      showNotification('success', `Topic status updated to "${label}".`);
+    } catch (err: any) {
+      showNotification('error', err?.message || 'Failed to update topic coverage status.');
+    } finally {
+      setTogglingTopicId(null);
+    }
+  };
+
+  // Smart Syllabus Upload Save Handler
+  const handleSaveSmartSyllabus = async (
+    finalUnits: SyllabusUnit[],
+    metadata: SyllabusMetadata
+  ) => {
+    if (!activeSubject || !canEditSyllabus) {
+      throw new Error('You are not authorized to update this subject syllabus.');
+    }
+    await updateSubjectUnits(activeSubject.id, finalUnits, metadata);
+    showNotification(
+      'success',
+      `Structured syllabus saved for ${activeSubject.code} (${finalUnits.length} unit${finalUnits.length === 1 ? '' : 's'}).`
+    );
   };
 
   // Delete Handlers
@@ -628,11 +769,11 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
         await deleteSubject(deleteConfirmId.id);
         showNotification('success', 'Subject removed from curriculum.');
       } else if (deleteConfirmId.type === 'unit') {
-        const updatedUnits = activeSubject.units.filter(u => u.id !== deleteConfirmId.id);
+        const updatedUnits = (activeSubject.units || []).filter(u => u.id !== deleteConfirmId.id);
         await updateSubjectUnits(activeSubject.id, updatedUnits);
         showNotification('success', 'Unit removed from syllabus.');
       } else if (deleteConfirmId.type === 'topic' && deleteConfirmId.parentId) {
-        const updatedUnits = activeSubject.units.map(u => {
+        const updatedUnits = (activeSubject.units || []).map(u => {
           if (u.id !== deleteConfirmId.parentId) return u;
           return {
             ...u,
@@ -643,8 +784,8 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
         showNotification('success', 'Topic removed from unit.');
       }
       setDeleteConfirmId(null);
-    } catch (err) {
-      showNotification('error', 'Failed to delete item.');
+    } catch (err: any) {
+      showNotification('error', err?.message || 'Failed to delete item.');
     }
   };
 
@@ -858,6 +999,40 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
     }
   };
 
+  // Loading State Guard
+  if (loadingState?.subjects || loadingState?.departments) {
+    return (
+      <div className="space-y-5">
+        <div className="bg-white p-6 rounded-lg border border-[#E2E8F0] shadow-2xs flex items-center justify-center py-20">
+          <div className="text-center space-y-3">
+            <RefreshCw className="w-8 h-8 animate-spin text-[#4F46E5] mx-auto" />
+            <h3 className="text-sm font-bold text-slate-800">Loading Syllabus & Curriculum Directory...</h3>
+            <p className="text-xs text-slate-500">Fetching courses, units, and learning resources from database</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Error State Guard
+  if (errorState?.subjects) {
+    return (
+      <div className="space-y-5">
+        <div className="bg-red-50 border border-red-200 p-6 rounded-lg text-center space-y-3">
+          <AlertCircle className="w-8 h-8 text-red-600 mx-auto" />
+          <h3 className="text-sm font-bold text-red-900">Failed to Load Syllabus Records</h3>
+          <p className="text-xs text-red-700">{errorState.subjects}</p>
+          <button
+            onClick={() => window.location.reload()}
+            className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-md text-xs font-semibold cursor-pointer"
+          >
+            Retry Connection
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-5">
       {/* Toast Notification */}
@@ -906,18 +1081,17 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
         )}
       </div>
 
-      {/* Filter Bar (Department, Year, Semester, Section, Search) */}
+      {/* Filter Bar (Department, Semester, Section, Search - Academic Year is auto-mapped) */}
       <div className="bg-white p-3.5 rounded-lg border border-[#E2E8F0] shadow-2xs space-y-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-xs font-bold text-[#0F172A] uppercase tracking-wider">
             <Filter className="w-3.5 h-3.5 text-[#4F46E5]" />
             <span>Curriculum Search & Hierarchical Filters</span>
           </div>
-          {(filterDept !== 'all' || filterYear !== 'all' || filterSem !== 'all' || filterSection !== 'all' || searchQuery) && (
+          {(filterDept !== 'all' || filterSem !== 'all' || filterSection !== 'all' || searchQuery) && (
             <button
               onClick={() => {
                 setFilterDept('all');
-                setFilterYear('all');
                 setFilterSem('all');
                 setFilterSection('all');
                 setSearchQuery('');
@@ -929,17 +1103,35 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
           {/* 1. Department Filter */}
           <div>
             <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Department / Branch</label>
             <select
-              value={filterDept}
-              onChange={e => setFilterDept(e.target.value)}
-              className="w-full text-xs p-1.5 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] font-medium text-slate-800 focus:bg-white focus:ring-1 focus:ring-[#4F46E5]"
+              value={isHod && currentUser?.departmentCode ? currentUser.departmentCode : filterDept}
+              onChange={e => !isHod && setFilterDept(e.target.value)}
+              disabled={isHod}
+              className="w-full text-xs p-1.5 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] font-medium text-slate-800 focus:bg-white focus:ring-1 focus:ring-[#4F46E5] disabled:opacity-80"
             >
-              <option value="all">All Departments ({departments.length})</option>
-              {departments.map(d => (
+              {!isHod && (
+                <option value="all">
+                  {isFaculty || isLabAssistant
+                    ? `My Allocated Courses (${accessibleSubjects.length})`
+                    : `All Departments (${departments.length})`}
+                </option>
+              )}
+              {(isHod && currentUser?.departmentCode
+                ? departments.filter(d => d.code.toUpperCase() === (currentUser.departmentCode || '').toUpperCase())
+                : (isFaculty || isLabAssistant)
+                ? departments.filter(d =>
+                    accessibleSubjects.some(
+                      s =>
+                        (s.departmentCode && s.departmentCode.toUpperCase() === d.code.toUpperCase()) ||
+                        (s.department && s.department.toLowerCase() === d.name.toLowerCase())
+                    )
+                  )
+                : departments
+              ).map(d => (
                 <option key={d.id} value={d.code}>
                   {d.code} — {d.name}
                 </option>
@@ -947,38 +1139,35 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
             </select>
           </div>
 
-          {/* 2. Academic Year Filter */}
+          {/* 2. Semester Filter (Automatically maps to 1st-4th Year) */}
           <div>
-            <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Academic Year</label>
-            <select
-              value={filterYear}
-              onChange={e => setFilterYear(e.target.value)}
-              className="w-full text-xs p-1.5 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] font-medium text-slate-800 focus:bg-white focus:ring-1 focus:ring-[#4F46E5]"
-            >
-              <option value="all">All Years (1st - 4th)</option>
-              <option value="1">1st Year (UG)</option>
-              <option value="2">2nd Year (UG)</option>
-              <option value="3">3rd Year (UG)</option>
-              <option value="4">4th Year (UG)</option>
-            </select>
-          </div>
-
-          {/* 3. Semester Filter */}
-          <div>
-            <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Semester</label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-[10px] font-bold text-slate-500 uppercase">Semester</label>
+              {derivedYear !== 'all' && (
+                <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                  {derivedYear === 1 ? '1st' : derivedYear === 2 ? '2nd' : derivedYear === 3 ? '3rd' : '4th'} Year
+                </span>
+              )}
+            </div>
             <select
               value={filterSem}
               onChange={e => setFilterSem(e.target.value)}
               className="w-full text-xs p-1.5 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] font-medium text-slate-800 focus:bg-white focus:ring-1 focus:ring-[#4F46E5]"
             >
               <option value="all">All Semesters (1 - 8)</option>
-              {[1, 2, 3, 4, 5, 6, 7, 8].map(s => (
-                <option key={s} value={s}>Semester {s}</option>
-              ))}
+              {[1, 2, 3, 4, 5, 6, 7, 8].map(s => {
+                const yr = Math.ceil(s / 2);
+                const yrText = yr === 1 ? '1st Yr' : yr === 2 ? '2nd Yr' : yr === 3 ? '3rd Yr' : '4th Yr';
+                return (
+                  <option key={s} value={s}>
+                    Semester {s} ({yrText})
+                  </option>
+                );
+              })}
             </select>
           </div>
 
-          {/* 4. Section Filter */}
+          {/* 3. Section Filter (Dynamic per Department and Semester) */}
           <div>
             <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Section</label>
             <select
@@ -986,14 +1175,16 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
               onChange={e => setFilterSection(e.target.value)}
               className="w-full text-xs p-1.5 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] font-medium text-slate-800 focus:bg-white focus:ring-1 focus:ring-[#4F46E5]"
             >
-              <option value="all">All Sections</option>
-              <option value="A">Section A</option>
-              <option value="B">Section B</option>
-              <option value="C">Section C</option>
+              <option value="all">All Sections ({availableSectionOptions.length})</option>
+              {availableSectionOptions.map(secName => (
+                <option key={secName} value={secName}>
+                  {secName.startsWith('Section') ? secName : `Section ${secName}`}
+                </option>
+              ))}
             </select>
           </div>
 
-          {/* 5. Subject Search Input */}
+          {/* 4. Subject Search Input */}
           <div>
             <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Search Subject</label>
             <div className="relative">
@@ -1046,7 +1237,6 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
           <button
             onClick={() => {
               setFilterDept('all');
-              setFilterYear('all');
               setFilterSem('all');
               setFilterSection('all');
               setSearchQuery('');
@@ -1059,15 +1249,34 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
       ) : (
         /* Active View: Subject Selector Tabs & Full Syllabus Builder */
         <div className="space-y-5">
-          {!isSubjectAuthorized && activeSubject && (
+          {!isSubjectViewable && activeSubject && (
             <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-900 text-xs flex items-start gap-3">
               <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
               <div>
-                <h3 className="font-bold text-red-950 text-sm">Subject Access Restricted</h3>
+                <h3 className="font-bold text-red-950 text-sm">Course Outside Department Curriculum</h3>
                 <p className="mt-1 text-red-800 leading-relaxed">
-                  You are not assigned to manage course &apos;{activeSubject.name}&apos; ({activeSubject.code}). Under institutional security policies, faculty and lab assistants can only view, edit, and track syllabus coverage for their explicitly assigned subjects.
+                  Under institutional academic policies, staff can only view or manage syllabus records for courses within their department ({currentUser?.departmentCode || currentUser?.department}).
                 </p>
               </div>
+            </div>
+          )}
+
+          {isSubjectViewable && !canEditSyllabus && activeSubject && (
+            <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-2xs">
+              <div className="flex items-center gap-2.5">
+                <div className="p-1.5 rounded-md bg-amber-100 text-amber-800 shrink-0">
+                  <Eye className="w-4 h-4" />
+                </div>
+                <div>
+                  <h4 className="font-bold text-amber-950 text-xs">Viewing Course Syllabus (Read-Only Mode)</h4>
+                  <p className="text-[11px] text-amber-800 leading-tight mt-0.5">
+                    This course is officially assigned to <strong>{activeSubject.facultyName || 'another faculty member'}</strong>. Syllabus editing is restricted to the assigned course teacher.
+                  </p>
+                </div>
+              </div>
+              <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded bg-amber-100/90 text-amber-900 border border-amber-300 shrink-0 self-start sm:self-auto font-mono">
+                Read-Only Access
+              </span>
             </div>
           )}
 
@@ -1076,6 +1285,7 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
             {matchingSubjects.map(sub => {
               const isActive = sub.id === activeSubject?.id;
               const metrics = computeSubjectMetrics(sub);
+              const subCanEdit = isSubjectOperationAuthorized(currentUser, actualRole || currentRole, sub.id, subjects).authorized;
 
               return (
                 <button
@@ -1089,6 +1299,17 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
                 >
                   <span className="font-mono text-[11px] font-bold opacity-90">{sub.code}:</span>
                   <span className="truncate max-w-[160px]">{sub.name}</span>
+                  {subCanEdit && (
+                    <span
+                      className={`text-[9px] uppercase tracking-wider px-1.5 py-0.2 rounded font-bold ${
+                        isActive
+                          ? 'bg-emerald-400/25 text-emerald-200'
+                          : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      }`}
+                    >
+                      Assigned
+                    </span>
+                  )}
                   <span
                     className={`text-[10px] px-1.5 py-0.2 rounded font-mono font-bold ${
                       isActive ? 'bg-white/20 text-white' : 'bg-indigo-50 text-[#4F46E5] border border-indigo-200'
@@ -1134,12 +1355,17 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
                     <p className="text-xs text-slate-500 pt-1">
                       Assigned Course Faculty: <strong className="text-slate-800">{activeSubject.facultyName || 'Unassigned'}</strong>
                     </p>
+                    {activeSubject.syllabusMetadata?.additionalInfo && (
+                      <p className="text-[11px] text-[#4D6D61] bg-[#F4F8F6] border border-[#D9E6DE] rounded-md px-2.5 py-1 mt-1.5 inline-block">
+                        {activeSubject.syllabusMetadata.additionalInfo}
+                      </p>
+                    )}
                   </div>
 
                   {/* Dynamic Progress Indicator & Action Buttons */}
                   <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4 shrink-0 border-t lg:border-t-0 pt-3 lg:pt-0 border-slate-100">
                     <div className="bg-[#F8FAFC] p-3 rounded-lg border border-[#E2E8F0] text-center min-w-[160px]">
-                      <div className="text-2xl font-black font-mono text-[#4F46E5]">
+                      <div className="text-2xl font-black font-mono text-[#1B8B67]">
                         {activeMetrics.topicCoveragePct}%
                       </div>
                       <p className="text-[10px] font-bold uppercase text-slate-500 tracking-wider">
@@ -1150,25 +1376,58 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
                       </p>
                     </div>
 
-                    {canManageSubjects && (
-                      <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {/* Smart Syllabus Image Upload Button */}
+                      {canEditSyllabus && (
                         <button
-                          onClick={() => openSubjectModal(activeSubject)}
-                          className="p-2 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs flex items-center gap-1 transition-colors cursor-pointer"
-                          title="Edit Subject Metadata"
+                          type="button"
+                          onClick={() => setIsSmartUploadOpen(true)}
+                          className="px-3.5 py-2 rounded-md bg-[#1B8B67] hover:bg-[#167557] text-white font-semibold text-xs flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                          title="Upload a syllabus image (JPG/PNG) to automatically extract units and topics"
                         >
-                          <Edit2 className="w-3.5 h-3.5" />
-                          Edit Subject
+                          <UploadCloud className="w-3.5 h-3.5" />
+                          Upload Syllabus Image
                         </button>
+                      )}
+
+                      {/* Teacher-Specific Edit Syllabus Button */}
+                      {canEditSyllabus && (
                         <button
-                          onClick={() => setDeleteConfirmId({ type: 'subject', id: activeSubject.id })}
-                          className="p-2 rounded bg-red-50 hover:bg-red-100 text-red-700 font-semibold text-xs flex items-center gap-1 transition-colors cursor-pointer"
-                          title="Delete Subject"
+                          onClick={() => {
+                            if (activeSubject.units && activeSubject.units.length > 0) {
+                              openUnitModal(activeSubject.units[0]);
+                            } else {
+                              openUnitModal();
+                            }
+                          }}
+                          className="px-3.5 py-2 rounded-md bg-[#4F46E5] hover:bg-indigo-700 text-white font-semibold text-xs flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                          title="Edit Syllabus Units & Structure"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <BookOpen className="w-3.5 h-3.5" />
+                          Edit Syllabus
                         </button>
-                      </div>
-                    )}
+                      )}
+
+                      {canManageSubjects && (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            onClick={() => openSubjectModal(activeSubject)}
+                            className="p-2 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs flex items-center gap-1 transition-colors cursor-pointer"
+                            title="Edit Subject Metadata"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                            Edit Subject
+                          </button>
+                          <button
+                            onClick={() => setDeleteConfirmId({ type: 'subject', id: activeSubject.id })}
+                            className="p-2 rounded bg-red-50 hover:bg-red-100 text-red-700 font-semibold text-xs flex items-center gap-1 transition-colors cursor-pointer"
+                            title="Delete Subject"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1187,13 +1446,23 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
                   </div>
 
                   {canEditCoverage && (
-                    <button
-                      onClick={() => openUnitModal()}
-                      className="px-3.5 py-1.5 rounded bg-[#0F172A] hover:bg-slate-800 text-white font-semibold text-xs flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer active:scale-95 shrink-0"
-                    >
-                      <Plus className="w-3.5 h-3.5 text-amber-400" />
-                      Add Syllabus Unit
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setIsSmartUploadOpen(true)}
+                        className="px-3.5 py-1.5 rounded bg-[#1B8B67] hover:bg-[#167557] text-white font-semibold text-xs flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer active:scale-95"
+                      >
+                        <UploadCloud className="w-3.5 h-3.5" />
+                        Upload Syllabus Image
+                      </button>
+                      <button
+                        onClick={() => openUnitModal()}
+                        className="px-3.5 py-1.5 rounded bg-[#0F172A] hover:bg-slate-800 text-white font-semibold text-xs flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer active:scale-95"
+                      >
+                        <Plus className="w-3.5 h-3.5 text-amber-400" />
+                        Add Syllabus Unit
+                      </button>
+                    </div>
                   )}
                 </div>
 
@@ -1203,16 +1472,26 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
                     <Layers className="w-10 h-10 text-slate-300 mx-auto mb-2" />
                     <h4 className="text-sm font-bold text-slate-800">No Syllabus Units Added Yet</h4>
                     <p className="text-xs text-slate-400 max-w-md mx-auto mt-1 mb-4">
-                      This subject currently has no units or topics defined. Use the Syllabus Builder button below to establish Unit 1, Unit 2, etc. and add topics.
+                      This subject currently has no units or topics defined. Upload a syllabus image for automatic unit & topic extraction, or add units manually.
                     </p>
                     {canEditCoverage && (
-                      <button
-                        onClick={() => openUnitModal()}
-                        className="px-3.5 py-1.5 rounded bg-[#0F172A] hover:bg-slate-800 text-white font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5 text-amber-400" />
-                        Add First Unit
-                      </button>
+                      <div className="flex flex-wrap items-center justify-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setIsSmartUploadOpen(true)}
+                          className="px-4 py-2 rounded bg-[#1B8B67] hover:bg-[#167557] text-white font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                        >
+                          <UploadCloud className="w-3.5 h-3.5" />
+                          Upload Syllabus Image
+                        </button>
+                        <button
+                          onClick={() => openUnitModal()}
+                          className="px-3.5 py-2 rounded bg-[#0F172A] hover:bg-slate-800 text-white font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5 text-amber-400" />
+                          Add First Unit
+                        </button>
+                      </div>
                     )}
                   </div>
                 ) : (
@@ -1222,30 +1501,31 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
                       const unitTotalTopics = unit.topics?.length || 0;
                       const unitCompletedTopics = unit.topics ? unit.topics.filter(t => t.completed).length : 0;
                       const unitCoveragePct = unitTotalTopics > 0 ? Math.round((unitCompletedTopics / unitTotalTopics) * 100) : 0;
-                      const unitNotes = notes.filter(n =>
+                      const unitNotes = (notes || []).filter(n =>
                         n.subjectId === activeSubject.id &&
                         (n.unitId === unit.id || (!n.unitId && n.unitOrTopic?.includes(`Unit ${unit.unitNumber}`)))
                       );
 
                       return (
                         <div key={unit.id} className="bg-white">
-                          {/* Unit Header Bar */}
+                          {/* Unit Header Bar (Requirement 4) */}
                           <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/80 transition-colors border-l-4 border-l-[#4F46E5]">
-                            <div className="flex items-start gap-3">
+                            <div className="flex items-start gap-3 flex-1 min-w-0">
                               <button
                                 onClick={() => toggleUnitExpand(unit.id)}
-                                className="p-1 rounded text-slate-400 hover:text-slate-700 mt-0.5 cursor-pointer"
+                                className="p-1 rounded text-slate-400 hover:text-slate-700 mt-0.5 cursor-pointer shrink-0"
+                                aria-label={isExpanded ? 'Collapse unit' : 'Expand unit'}
                               >
                                 {isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
                               </button>
 
-                              <div>
+                              <div className="flex-1 min-w-0">
                                 <div className="flex flex-wrap items-center gap-2">
                                   <span className="font-bold text-xs text-[#0F172A] uppercase tracking-wider">
                                     Unit {unit.unitNumber}: {unit.title}
                                   </span>
                                   <span
-                                    className={`px-2 py-0.2 rounded text-[10px] font-bold ${
+                                    className={`px-2 py-0.5 rounded text-[10px] font-bold ${
                                       unitCoveragePct === 100
                                         ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                                         : unitCoveragePct > 0
@@ -1256,9 +1536,17 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
                                     {unitCoveragePct}% Covered ({unitCompletedTopics}/{unitTotalTopics} Topics)
                                   </span>
 
-                                  {/* Unit-wise Notes Count Indicator (Requirement 10) */}
+                                  {/* Progress bar */}
+                                  <div className="w-20 sm:w-28 bg-slate-200 rounded-full h-1.5 overflow-hidden shrink-0">
+                                    <div
+                                      className={`h-full transition-all duration-300 ${unitCoveragePct === 100 ? 'bg-emerald-500' : 'bg-[#4F46E5]'}`}
+                                      style={{ width: `${unitCoveragePct}%` }}
+                                    />
+                                  </div>
+
+                                  {/* Unit-wise Notes Count Indicator */}
                                   <span
-                                    className={`px-2 py-0.2 rounded text-[10px] font-bold flex items-center gap-1 ${
+                                    className={`px-2 py-0.5 rounded text-[10px] font-bold flex items-center gap-1 ${
                                       unitNotes.length > 0
                                         ? 'bg-blue-50 text-blue-800 border border-blue-200'
                                         : 'bg-slate-100 text-slate-500 border border-slate-200'
@@ -1266,11 +1554,11 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
                                     title={`${unitNotes.length} notes available for Unit ${unit.unitNumber}`}
                                   >
                                     <FileText className="w-3 h-3" />
-                                    {unitNotes.length > 0 ? `${unitNotes.length} Note${unitNotes.length === 1 ? '' : 's'}` : 'No notes available'}
+                                    {unitNotes.length > 0 ? `${unitNotes.length} Note${unitNotes.length === 1 ? '' : 's'}` : '0 Notes'}
                                   </span>
                                 </div>
                                 {unit.description && (
-                                  <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                                  <p className="text-xs text-slate-500 mt-1 leading-relaxed break-words">
                                     {unit.description}
                                   </p>
                                 )}
@@ -1278,7 +1566,7 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
                             </div>
 
                             <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
-                              {/* Unit-wise Upload Notes Action (Requirement 1 & 4) */}
+                              {/* Unit-wise Upload Notes Action */}
                               {canManageNotes && (
                                 <button
                                   onClick={() => {
@@ -1308,19 +1596,21 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
                                 </button>
                               )}
 
-                              {canManageSubjects && (
+                              {canEditSyllabus && (
                                 <>
                                   <button
                                     onClick={() => openUnitModal(unit)}
-                                    className="p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                                    className="p-1.5 text-slate-400 hover:text-slate-700 rounded transition-colors cursor-pointer"
                                     title="Edit Unit"
+                                    aria-label="Edit Unit"
                                   >
                                     <Edit2 className="w-3.5 h-3.5" />
                                   </button>
                                   <button
                                     onClick={() => setDeleteConfirmId({ type: 'unit', id: unit.id })}
-                                    className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                                    className="p-1.5 text-slate-400 hover:text-red-600 rounded transition-colors cursor-pointer"
                                     title="Delete Unit"
+                                    aria-label="Delete Unit"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>
@@ -1332,104 +1622,197 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
                           {/* Unit Topics & Study Material Accordion */}
                           {isExpanded && (
                             <div className="bg-[#F8FAFC] border-t border-slate-100 px-4 py-3 space-y-4">
-                              {/* 1. Topics Breakdown */}
+                              {/* 1. Topics Breakdown (Requirements 1, 2, 3) */}
                               <div>
                                 <h6 className="text-[11px] font-bold uppercase tracking-wider text-slate-700 mb-2">
                                   Curriculum Topics ({unitCompletedTopics}/{unitTotalTopics} Covered)
                                 </h6>
                                 {(!unit.topics || unit.topics.length === 0) ? (
-                                  <div className="py-3 text-center text-slate-400 text-xs bg-white rounded border border-dashed border-slate-200">
-                                    No topics added inside Unit {unit.unitNumber} yet.{' '}
+                                  <div className="py-8 px-4 text-center bg-white rounded-lg border border-dashed border-slate-300">
+                                    <BookOpen className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+                                    <p className="text-xs font-bold text-slate-700">No Topics in Unit {unit.unitNumber} Yet</p>
+                                    <p className="text-[11px] text-slate-400 max-w-sm mx-auto mt-0.5">
+                                      Define syllabus topics and lecture hours for Unit {unit.unitNumber} to track classroom coverage.
+                                    </p>
                                     {canEditCoverage && (
                                       <button
+                                        type="button"
                                         onClick={() => openTopicModal(unit.id)}
-                                        className="text-[#4F46E5] font-semibold hover:underline ml-1 cursor-pointer"
+                                        className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-[#4F46E5] rounded-md text-xs font-semibold transition-colors cursor-pointer border border-indigo-200"
                                       >
+                                        <Plus className="w-3.5 h-3.5" />
                                         Add First Topic
                                       </button>
                                     )}
                                   </div>
                                 ) : (
                                   <div className="space-y-2">
-                                    {unit.topics.map(topic => (
+                                    {unit.topics.map(topic => {
+                                      const topicStatus: TopicCoverageStatus =
+                                        topic.status || (topic.completed ? 'completed' : 'not_started');
+
+                                      return (
                                       <div
                                         key={topic.id}
-                                        className={`p-3 rounded-md border flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
-                                          topic.completed
-                                            ? 'bg-emerald-50/40 border-emerald-200'
-                                            : 'bg-white border-slate-200'
+                                        className={`p-3.5 rounded-lg border transition-all ${
+                                          topicStatus === 'completed'
+                                            ? 'bg-emerald-50/60 border-emerald-200/90 shadow-2xs'
+                                            : topicStatus === 'in_progress'
+                                            ? 'bg-amber-50/50 border-amber-200/90 shadow-2xs'
+                                            : 'bg-white border-slate-200 hover:border-slate-300'
                                         }`}
                                       >
-                                        <div className="flex items-start gap-3">
-                                          <button
-                                            disabled={!canEditCoverage}
-                                            onClick={() => handleToggleTopic(unit.id, topic.id, topic.completed)}
-                                            className={`mt-0.5 p-0.5 rounded cursor-pointer transition-colors ${
-                                              !canEditCoverage ? 'cursor-not-allowed opacity-60' : ''
-                                            }`}
-                                            title={canEditCoverage ? 'Click to toggle topic completion status' : 'View only'}
-                                          >
-                                            {topic.completed ? (
-                                              <CheckSquare className="w-4 h-4 text-emerald-600" />
-                                            ) : (
-                                              <Square className="w-4 h-4 text-slate-400 hover:text-indigo-600" />
-                                            )}
-                                          </button>
+                                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                          <div className="flex items-start gap-3 flex-1 min-w-0">
+                                            {/* Checkbox button */}
+                                            <button
+                                              type="button"
+                                              disabled={!canEditCoverage || togglingTopicId === topic.id}
+                                              onClick={() => handleToggleTopic(unit.id, topic.id, topic.completed)}
+                                              className={`mt-0.5 shrink-0 rounded transition-all focus:outline-none focus:ring-2 focus:ring-[#1B8B67] focus:ring-offset-1 ${
+                                                !canEditCoverage
+                                                  ? 'cursor-not-allowed opacity-60'
+                                                  : 'cursor-pointer hover:scale-105 active:scale-95'
+                                              }`}
+                                              title={
+                                                canEditCoverage
+                                                  ? (topic.completed ? 'Click to mark as Not Started' : 'Click to mark as Completed')
+                                                  : 'View-only access: Topic status can only be updated by the assigned instructor'
+                                              }
+                                              aria-label={topic.completed ? 'Mark topic as not started' : 'Mark topic as completed'}
+                                            >
+                                              {topic.completed ? (
+                                                <div className="w-5 h-5 rounded bg-emerald-600 text-white flex items-center justify-center shadow-xs">
+                                                  <Check className="w-3.5 h-3.5 stroke-[3]" />
+                                                </div>
+                                              ) : topicStatus === 'in_progress' ? (
+                                                <div className="w-5 h-5 rounded border-2 border-amber-500 bg-amber-50 text-amber-600 flex items-center justify-center">
+                                                  <Clock className="w-3 h-3" />
+                                                </div>
+                                              ) : (
+                                                <div className="w-5 h-5 rounded border-2 border-slate-300 bg-white hover:border-[#1B8B67] flex items-center justify-center transition-colors" />
+                                              )}
+                                            </button>
 
-                                          <div>
-                                            <div className="flex items-center gap-2">
-                                              <h5 className={`font-semibold text-xs ${topic.completed ? 'text-emerald-950 line-through' : 'text-slate-900'}`}>
-                                                {topic.title}
-                                              </h5>
-                                              <span className="text-[10px] text-slate-500 font-mono">
-                                                ({topic.hours || 1} hrs)
-                                              </span>
+                                            {/* Topic Details: Title, Subunit, Hours, Description, Subtopics */}
+                                            <div className="flex-1 min-w-0 pr-2">
+                                              <div className="flex items-baseline flex-wrap gap-2">
+                                                {/* CRITICAL: NO line-through! Fully readable text before and after completion */}
+                                                <h5 className="font-semibold text-xs text-slate-900 leading-snug break-words">
+                                                  {topic.title}
+                                                </h5>
+                                                {topic.subunit && (
+                                                  <span className="inline-flex items-center text-[10px] font-semibold text-[#1B8B67] bg-[#EBF5EF] px-1.5 py-0.5 rounded border border-[#C6E4D2] shrink-0">
+                                                    {topic.subunit}
+                                                  </span>
+                                                )}
+                                                <span className="inline-flex items-center text-[10px] font-mono text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200/80 shrink-0">
+                                                  {topic.hours || 1} {topic.hours === 1 ? 'hr' : 'hrs'}
+                                                </span>
+                                              </div>
+                                              {topic.description && (
+                                                <p className="text-[11px] text-slate-500 mt-1 leading-relaxed break-words">
+                                                  {topic.description}
+                                                </p>
+                                              )}
+                                              {Array.isArray(topic.subtopics) && topic.subtopics.length > 0 && (
+                                                <ul className="mt-1.5 pl-4 list-disc space-y-0.5 text-[11px] text-slate-600">
+                                                  {topic.subtopics.map((st, stIdx) => (
+                                                    <li key={stIdx}>{st}</li>
+                                                  ))}
+                                                </ul>
+                                              )}
                                             </div>
-                                            {topic.description && (
-                                              <p className="text-[11px] text-slate-500 mt-0.5">
-                                                {topic.description}
-                                              </p>
+                                          </div>
+
+                                          {/* Right side: 3-State Status Selector / Badge & Actions */}
+                                          <div className="flex items-center gap-2 sm:gap-3 shrink-0 self-start sm:self-center pl-8 sm:pl-0">
+                                            {canEditCoverage ? (
+                                              <div className="flex items-center gap-1.5">
+                                                <select
+                                                  value={topicStatus}
+                                                  disabled={togglingTopicId === topic.id}
+                                                  onChange={e =>
+                                                    handleTopicStatusChange(
+                                                      unit.id,
+                                                      topic.id,
+                                                      e.target.value as TopicCoverageStatus
+                                                    )
+                                                  }
+                                                  aria-label={`Coverage status for ${topic.title}`}
+                                                  className={`text-[11px] font-bold px-2.5 py-1 rounded-full border cursor-pointer focus:outline-none focus:ring-1 focus:ring-[#1B8B67] ${
+                                                    topicStatus === 'completed'
+                                                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                                      : topicStatus === 'in_progress'
+                                                      ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                                      : 'bg-slate-100 text-slate-700 border-slate-200'
+                                                  }`}
+                                                >
+                                                  <option value="not_started">Not Started</option>
+                                                  <option value="in_progress">In Progress</option>
+                                                  <option value="completed">Completed</option>
+                                                </select>
+                                                {topicStatus === 'completed' && topic.completionDate && (
+                                                  <span className="hidden md:inline text-[10px] font-medium text-emerald-700 font-mono">
+                                                    {topic.completionDate}
+                                                  </span>
+                                                )}
+                                              </div>
+                                            ) : topicStatus === 'completed' ? (
+                                              <span className="inline-flex items-center gap-1.5 text-[10px] font-bold text-emerald-800 bg-emerald-100/90 px-2.5 py-1 rounded-full border border-emerald-300 shadow-2xs">
+                                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                                <span>Completed</span>
+                                                {topic.completionDate && (
+                                                  <span className="text-[10px] font-medium text-emerald-700 font-mono">
+                                                    • {topic.completionDate}
+                                                  </span>
+                                                )}
+                                              </span>
+                                            ) : topicStatus === 'in_progress' ? (
+                                              <span className="inline-flex items-center gap-1.5 text-[10px] font-bold text-amber-800 bg-amber-100/90 px-2.5 py-1 rounded-full border border-amber-300 shadow-2xs">
+                                                <Clock className="w-3 h-3 text-amber-600 shrink-0" />
+                                                <span>In Progress</span>
+                                              </span>
+                                            ) : (
+                                              <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-slate-600 bg-slate-100 px-2.5 py-1 rounded-full border border-slate-200">
+                                                <Circle className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                                                <span>Not Started</span>
+                                              </span>
+                                            )}
+
+                                            {/* Action Buttons: Edit & Delete */}
+                                            {canEditCoverage && (
+                                              <div className="flex items-center gap-1 border-l border-slate-200 pl-2">
+                                                <button
+                                                  type="button"
+                                                  onClick={() => openTopicModal(unit.id, topic)}
+                                                  className="p-1.5 text-slate-400 hover:text-slate-800 hover:bg-slate-100 rounded transition-colors cursor-pointer"
+                                                  title="Edit Topic Details"
+                                                  aria-label="Edit Topic Details"
+                                                >
+                                                  <Edit2 className="w-3.5 h-3.5" />
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => setDeleteConfirmId({ type: 'topic', id: topic.id, parentId: unit.id })}
+                                                  className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors cursor-pointer"
+                                                  title="Delete Topic from Unit"
+                                                  aria-label="Delete Topic from Unit"
+                                                >
+                                                  <Trash2 className="w-3.5 h-3.5" />
+                                                </button>
+                                              </div>
                                             )}
                                           </div>
                                         </div>
-
-                                        <div className="flex items-center gap-3 shrink-0 self-end sm:self-auto">
-                                          {topic.completed ? (
-                                            <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100/80 px-2 py-0.5 rounded border border-emerald-200">
-                                              Covered {topic.completionDate && `(${topic.completionDate})`}
-                                            </span>
-                                          ) : (
-                                            <span className="text-[10px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
-                                              Pending
-                                            </span>
-                                          )}
-
-                                          {canEditCoverage && (
-                                            <div className="flex items-center gap-1">
-                                              <button
-                                                onClick={() => openTopicModal(unit.id, topic)}
-                                                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-                                                title="Edit Topic"
-                                              >
-                                                <Edit2 className="w-3 h-3" />
-                                              </button>
-                                              <button
-                                                onClick={() => setDeleteConfirmId({ type: 'topic', id: topic.id, parentId: unit.id })}
-                                                className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
-                                                title="Delete Topic"
-                                              >
-                                                <Trash2 className="w-3 h-3" />
-                                              </button>
-                                            </div>
-                                          )}
-                                        </div>
                                       </div>
-                                    ))}
+                                      );
+                                    })}
                                   </div>
                                 )}
                               </div>
 
-                              {/* 2. Unit Study Material & Notes Section (Requirement 6, 8, 9, 11) */}
+                              {/* 2. Unit Study Material & Notes Section (Requirement 4) */}
                               <div className="pt-3 border-t border-slate-200">
                                 <div className="flex items-center justify-between mb-2.5">
                                   <div className="flex items-center gap-2">
@@ -1440,6 +1823,7 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
                                   </div>
                                   {canManageNotes && (
                                     <button
+                                      type="button"
                                       onClick={() => {
                                         setUploadTargetUnit(unit);
                                         setSelectedNoteFile(null);
@@ -1458,17 +1842,31 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
                                 </div>
 
                                 {unitNotes.length === 0 ? (
-                                  <div className="p-4 rounded-lg border border-dashed border-slate-200 bg-white text-center text-xs text-slate-500">
-                                    <FileText className="w-6 h-6 text-slate-300 mx-auto mb-1.5" />
-                                    <p className="font-semibold text-slate-700">No study material uploaded for this unit yet.</p>
-                                    {canManageNotes ? (
-                                      <p className="text-[11px] text-slate-400 mt-0.5">
-                                        Upload PDFs, lecture slides, question banks, or handwritten notes for students of this section.
-                                      </p>
-                                    ) : (
-                                      <p className="text-[11px] text-slate-400 mt-0.5">
-                                        Your course instructor will upload study notes here as topics are completed.
-                                      </p>
+                                  <div className="p-6 rounded-lg border border-dashed border-slate-200 bg-white text-center text-xs text-slate-500">
+                                    <FileText className="w-7 h-7 text-slate-300 mx-auto mb-1.5" />
+                                    <p className="font-semibold text-slate-700">No study material uploaded for Unit {unit.unitNumber} yet.</p>
+                                    <p className="text-[11px] text-slate-400 mt-0.5">
+                                      {canManageNotes
+                                        ? 'Upload PDFs, lecture slides, question banks, or notes for students of this section.'
+                                        : 'Your course instructor will upload study notes here as topics are completed.'}
+                                    </p>
+                                    {canManageNotes && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setUploadTargetUnit(unit);
+                                          setSelectedNoteFile(null);
+                                          setNoteTitle('');
+                                          setNoteDescription('');
+                                          setNoteMaterialType('Lecture Notes');
+                                          setFileValidationError(null);
+                                          setIsUploadNoteModalOpen(true);
+                                        }}
+                                        className="mt-2.5 inline-flex items-center gap-1 px-3 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded text-xs font-semibold transition-colors cursor-pointer border border-emerald-300"
+                                      >
+                                        <UploadCloud className="w-3.5 h-3.5 text-emerald-600" />
+                                        Upload First Note
+                                      </button>
                                     )}
                                   </div>
                                 ) : (
@@ -1677,30 +2075,34 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Year</label>
+                  <label className="block font-semibold text-slate-700 mb-1">Semester *</label>
                   <select
-                    value={subYear}
-                    onChange={e => setSubYear(Number(e.target.value))}
+                    value={subSemester}
+                    onChange={e => {
+                      const sem = Number(e.target.value);
+                      setSubSemester(sem);
+                      setSubYear(Math.ceil(sem / 2));
+                    }}
                     className="w-full text-xs p-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] font-medium text-slate-900 focus:bg-white focus:ring-1 focus:ring-[#4F46E5]"
                   >
-                    <option value={1}>1st Year</option>
-                    <option value={2}>2nd Year</option>
-                    <option value={3}>3rd Year</option>
-                    <option value={4}>4th Year</option>
+                    {[1, 2, 3, 4, 5, 6, 7, 8].map(s => {
+                      const yr = Math.ceil(s / 2);
+                      const yrText = yr === 1 ? '1st' : yr === 2 ? '2nd' : yr === 3 ? '3rd' : '4th';
+                      return (
+                        <option key={s} value={s}>
+                          Semester {s} ({yrText} Year)
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Semester</label>
-                  <select
-                    value={subSemester}
-                    onChange={e => setSubSemester(Number(e.target.value))}
-                    className="w-full text-xs p-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] font-medium text-slate-900 focus:bg-white focus:ring-1 focus:ring-[#4F46E5]"
-                  >
-                    {[1, 2, 3, 4, 5, 6, 7, 8].map(s => (
-                      <option key={s} value={s}>Sem {s}</option>
-                    ))}
-                  </select>
+                  <label className="block font-semibold text-slate-700 mb-1">Academic Year</label>
+                  <div className="w-full text-xs p-2 rounded-md border border-slate-200 bg-slate-100 font-semibold text-slate-700 flex items-center justify-between">
+                    <span>{subYear === 1 ? '1st Year' : subYear === 2 ? '2nd Year' : subYear === 3 ? '3rd Year' : '4th Year'}</span>
+                    <span className="text-[10px] text-slate-400 font-normal">Auto-mapped</span>
+                  </div>
                 </div>
 
                 <div>
@@ -2323,6 +2725,17 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
             </form>
           </div>
         </div>
+      )}
+      {/* 8. Smart Syllabus Image Upload & Review Modal */}
+      {isSmartUploadOpen && activeSubject && (
+        <SmartSyllabusUploadModal
+          isOpen={isSmartUploadOpen}
+          subject={activeSubject}
+          teacherId={currentUser?.id || ''}
+          teacherName={currentUser?.name || 'Course Faculty'}
+          onClose={() => setIsSmartUploadOpen(false)}
+          onSaveSyllabus={handleSaveSmartSyllabus}
+        />
       )}
     </div>
   );

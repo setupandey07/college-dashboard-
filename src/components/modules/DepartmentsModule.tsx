@@ -28,6 +28,13 @@ import { useAuth } from '../../context/AuthContext';
 import { DepartmentInfo } from '../../types';
 import { AcademicSection } from '../../services/firestore/sections';
 import { ClassDetailsModule } from './ClassDetailsModule';
+import { getSectionAssignedSubjects } from '../../lib/subjectSync';
+import {
+  sanitizePhoneInput,
+  validatePhoneNumber,
+  handlePhoneKeyDown,
+  isValid10DigitPhone
+} from '../../lib/phoneValidation';
 
 interface DepartmentsModuleProps {
   onNavigateToSyllabus?: (subjectId: string) => void;
@@ -47,8 +54,18 @@ export const DepartmentsModule: React.FC<DepartmentsModuleProps> = ({ onNavigate
     updateSection,
     deleteSection
   } = useAcademicData();
-  const { currentRole } = useAuth();
+  const { currentRole, currentUser } = useAuth();
   const isAdmin = currentRole === 'admin';
+  const isHod = currentRole === 'hod';
+
+  const hodDeptCode = (currentUser?.departmentCode || '').toUpperCase().trim();
+  const hodDeptName = (currentUser?.department || '').toLowerCase().trim();
+  const isHodAssigned = Boolean(
+    hodDeptCode &&
+    hodDeptCode !== 'UNASSIGNED' &&
+    hodDeptName &&
+    hodDeptName !== 'unassigned department'
+  );
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
@@ -136,6 +153,14 @@ export const DepartmentsModule: React.FC<DepartmentsModuleProps> = ({ onNavigate
       return;
     }
 
+    if (phone.trim()) {
+      const phoneRes = validatePhoneNumber(phone, 'Phone number', false);
+      if (!phoneRes.isValid) {
+        showNotification('error', phoneRes.error || 'Phone number must be exactly 10 digits.');
+        return;
+      }
+    }
+
     setIsSubmitting(true);
     try {
       if (editingDept) {
@@ -201,6 +226,10 @@ export const DepartmentsModule: React.FC<DepartmentsModuleProps> = ({ onNavigate
 
   // Section / Class Management Methods (Department -> Academic Year -> Class/Section)
   const openCreateSectionModal = (dept: DepartmentInfo) => {
+    if (isHod && (!isHodAssigned || dept.code.toUpperCase() !== hodDeptCode)) {
+      showNotification('error', 'Access Denied: You may only create classes for your assigned department.');
+      return;
+    }
     setEditingSection(null);
     setAcademicYear('2nd Year');
     setSectionName('Section A');
@@ -211,6 +240,10 @@ export const DepartmentsModule: React.FC<DepartmentsModuleProps> = ({ onNavigate
   };
 
   const openEditSectionModal = (sec: AcademicSection) => {
+    if (isHod && (!isHodAssigned || sec.departmentCode?.toUpperCase() !== hodDeptCode)) {
+      showNotification('error', 'Access Denied: You may only edit classes belonging to your assigned department.');
+      return;
+    }
     setEditingSection(sec);
     setAcademicYear(sec.academicYear || '2nd Year');
     setSectionName(sec.sectionName === 'Section B' ? 'Section B' : 'Section A');
@@ -223,6 +256,10 @@ export const DepartmentsModule: React.FC<DepartmentsModuleProps> = ({ onNavigate
   const handleSectionSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedDeptForStructure) return;
+    if (isHod && (!isHodAssigned || selectedDeptForStructure.code.toUpperCase() !== hodDeptCode)) {
+      showNotification('error', 'Access Denied: You are not authorized to save classes in another department.');
+      return;
+    }
     if (!sectionName.trim()) {
       showNotification('error', 'Section is required.');
       return;
@@ -268,6 +305,10 @@ export const DepartmentsModule: React.FC<DepartmentsModuleProps> = ({ onNavigate
   };
 
   const handleDeleteSection = async (secId: string) => {
+    if (isHod && selectedDeptForStructure && selectedDeptForStructure.code.toUpperCase() !== hodDeptCode) {
+      showNotification('error', 'Access Denied: You cannot delete classes outside your assigned department.');
+      return;
+    }
     try {
       await deleteSection(secId);
       if (selectedSectionForView?.id === secId) setSelectedSectionForView(null);
@@ -308,7 +349,21 @@ export const DepartmentsModule: React.FC<DepartmentsModuleProps> = ({ onNavigate
     return sIds.size;
   };
 
-  const filteredDepts = departments.filter(d => {
+  // Scope department list strictly for HOD (Requirement 1 & 4)
+  const visibleDepts = departments.filter(d => {
+    if (isHod) {
+      if (!isHodAssigned) return false;
+      const matchCode = hodDeptCode && d.code.toUpperCase().trim() === hodDeptCode;
+      const matchName = hodDeptName && (d.name.toLowerCase().trim() === hodDeptName || d.name.toLowerCase().includes(hodDeptName));
+      const matchId = d.id && hodDeptCode && d.id.toLowerCase() === `dept-${hodDeptCode.toLowerCase()}`;
+      return matchCode || matchName || matchId;
+    }
+    return true;
+  });
+
+  const filteredDepts = visibleDepts.filter(d => {
+    if (isHod) return true; // HOD only views their single assigned department
+
     const matchesSearch =
       d.name.toLowerCase().includes(search.toLowerCase()) ||
       d.code.toLowerCase().includes(search.toLowerCase()) ||
@@ -323,7 +378,7 @@ export const DepartmentsModule: React.FC<DepartmentsModuleProps> = ({ onNavigate
     return matchesSearch && matchesStatus;
   });
 
-  const totalDeptsCount = departments.length;
+  const totalDeptsCount = isHod ? (isHodAssigned ? 1 : 0) : departments.length;
   const activeDeptsCount = departments.filter(d => d.status !== 'inactive').length;
 
   // Active established department codes and IDs for strict isolation & counting
@@ -336,7 +391,27 @@ export const DepartmentsModule: React.FC<DepartmentsModuleProps> = ({ onNavigate
       s.status !== 'inactive' &&
       (activeDeptCodes.has(s.departmentCode?.toUpperCase()) || (s.departmentId && activeDeptIds.has(s.departmentId)))
   );
-  const totalActiveSectionsCount = activeRegisteredSections.length;
+  const totalActiveSectionsCount = isHod
+    ? sections.filter(
+        s =>
+          s.status !== 'inactive' &&
+          ((hodDeptCode && s.departmentCode?.toUpperCase() === hodDeptCode) ||
+           (visibleDepts[0] && s.departmentId === visibleDepts[0].id))
+      ).length
+    : activeRegisteredSections.length;
+
+  const displayFacultyCount = isHod
+    ? getDeptFacultyCount(hodDeptCode, hodDeptName)
+    : users.filter(u => u.role === 'faculty' || u.role === 'hod').length;
+
+  const displayStudentCount = isHod
+    ? getDeptStudentCount(hodDeptCode, hodDeptName)
+    : (() => {
+        const ids = new Set<string>();
+        users.filter(u => u.role === 'student').forEach(u => ids.add(u.id || u.email));
+        students.forEach(s => ids.add(s.userId || s.id || s.email));
+        return ids.size;
+      })();
 
   // If a specific class has been opened for management, render the dedicated Class Management workspace
   if (activeClassForManagement) {
@@ -386,10 +461,12 @@ export const DepartmentsModule: React.FC<DepartmentsModuleProps> = ({ onNavigate
           </div>
           <div>
             <h1 className="text-base sm:text-lg font-bold text-[#14382C]">
-              Academic Departments & Class Structure
+              {isHod ? `Department Management (${hodDeptCode || 'Department'})` : 'Academic Departments & Class Structure'}
             </h1>
             <p className="text-xs text-[#527568] mt-0.5">
-              Manage engineering departments, HOD assignments, academic years, semesters, and class sections
+              {isHod
+                ? `Manage academic structure, class sections, and course allocations for ${currentUser?.department || hodDeptCode}`
+                : 'Manage engineering departments, HOD assignments, academic years, semesters, and class sections'}
             </p>
           </div>
         </div>
@@ -409,12 +486,14 @@ export const DepartmentsModule: React.FC<DepartmentsModuleProps> = ({ onNavigate
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div className="bg-white p-3.5 rounded-lg border border-[#E2E8F0] shadow-2xs">
           <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-            Total Departments
+            {isHod ? 'Assigned Discipline' : 'Total Departments'}
           </span>
           <span className="text-xl font-bold text-[#0F172A] mt-0.5 block">
-            {totalDeptsCount}
+            {isHod ? (isHodAssigned ? hodDeptCode : 'Unassigned') : totalDeptsCount}
           </span>
-          <span className="text-[10px] text-slate-500">Established disciplines</span>
+          <span className="text-[10px] text-slate-500">
+            {isHod ? (isHodAssigned ? 'Active Department' : 'Assignment Pending') : 'Established disciplines'}
+          </span>
         </div>
 
         <div className="bg-white p-3.5 rounded-lg border border-[#E2E8F0] shadow-2xs">
@@ -424,7 +503,9 @@ export const DepartmentsModule: React.FC<DepartmentsModuleProps> = ({ onNavigate
           <span className="text-xl font-bold text-indigo-700 mt-0.5 block">
             {totalActiveSectionsCount}
           </span>
-          <span className="text-[10px] text-slate-500">Registered sections</span>
+          <span className="text-[10px] text-slate-500">
+            {isHod ? 'Department sections' : 'Registered sections'}
+          </span>
         </div>
 
         <div className="bg-white p-3.5 rounded-lg border border-[#E2E8F0] shadow-2xs">
@@ -432,9 +513,11 @@ export const DepartmentsModule: React.FC<DepartmentsModuleProps> = ({ onNavigate
             Faculty Members
           </span>
           <span className="text-xl font-bold text-[#0F172A] mt-0.5 block">
-            {users.filter(u => u.role === 'faculty' || u.role === 'hod').length}
+            {displayFacultyCount}
           </span>
-          <span className="text-[10px] text-slate-500">Teaching appointments</span>
+          <span className="text-[10px] text-slate-500">
+            {isHod ? 'Department faculty' : 'Teaching appointments'}
+          </span>
         </div>
 
         <div className="bg-white p-3.5 rounded-lg border border-[#E2E8F0] shadow-2xs">
@@ -442,48 +525,65 @@ export const DepartmentsModule: React.FC<DepartmentsModuleProps> = ({ onNavigate
             Enrolled Students
           </span>
           <span className="text-xl font-bold text-[#0F172A] mt-0.5 block">
-            {(() => {
-              const ids = new Set<string>();
-              users.filter(u => u.role === 'student').forEach(u => ids.add(u.id || u.email));
-              students.forEach(s => ids.add(s.userId || s.id || s.email));
-              return ids.size;
-            })()}
+            {displayStudentCount}
           </span>
-          <span className="text-[10px] text-slate-500">Active students</span>
+          <span className="text-[10px] text-slate-500">
+            {isHod ? 'Department students' : 'Active students'}
+          </span>
         </div>
       </div>
 
-      {/* Filters & Search */}
-      <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-white p-3.5 rounded-lg border border-[#E2E8F0] shadow-2xs">
-        <div className="relative w-full sm:w-80">
-          <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
-          <input
-            type="text"
-            placeholder="Search by department name, code, HOD..."
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            className="w-full pl-9 pr-3 py-1.5 bg-slate-50 border border-[#E2E8F0] rounded-md text-xs focus:bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-          />
-        </div>
+      {/* Filters & Search (Admin Only - cross-department search and filters hidden for HOD) */}
+      {!isHod && (
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-white p-3.5 rounded-lg border border-[#E2E8F0] shadow-2xs">
+          <div className="relative w-full sm:w-80">
+            <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
+            <input
+              type="text"
+              placeholder="Search by department name, code, HOD..."
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              className="w-full pl-9 pr-3 py-1.5 bg-slate-50 border border-[#E2E8F0] rounded-md text-xs focus:bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+            />
+          </div>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
-          <span className="text-xs font-semibold text-slate-500 flex items-center gap-1">
-            <Filter className="w-3.5 h-3.5" /> Status:
-          </span>
-          <select
-            value={statusFilter}
-            onChange={e => setStatusFilter(e.target.value as any)}
-            className="px-2.5 py-1.5 bg-slate-50 border border-[#E2E8F0] rounded-md text-xs font-medium text-slate-700 focus:outline-none focus:bg-white"
-          >
-            <option value="all">All Departments ({totalDeptsCount})</option>
-            <option value="active">Active Only ({activeDeptsCount})</option>
-            <option value="inactive">Inactive Only ({totalDeptsCount - activeDeptsCount})</option>
-          </select>
+          <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+            <span className="text-xs font-semibold text-slate-500 flex items-center gap-1">
+              <Filter className="w-3.5 h-3.5" /> Status:
+            </span>
+            <select
+              value={statusFilter}
+              onChange={e => setStatusFilter(e.target.value as any)}
+              className="px-2.5 py-1.5 bg-slate-50 border border-[#E2E8F0] rounded-md text-xs font-medium text-slate-700 focus:outline-none focus:bg-white"
+            >
+              <option value="all">All Departments ({totalDeptsCount})</option>
+              <option value="active">Active Only ({activeDeptsCount})</option>
+              <option value="inactive">Inactive Only ({totalDeptsCount - activeDeptsCount})</option>
+            </select>
+          </div>
         </div>
-      </div>
+      )}
 
-      {/* Department Cards Grid */}
-      {filteredDepts.length === 0 ? (
+      {/* Department Cards Grid or Unassigned Notice */}
+      {isHod && !isHodAssigned ? (
+        <div className="bg-amber-50/60 border border-amber-200 rounded-2xl p-10 text-center shadow-xs">
+          <div className="w-12 h-12 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto mb-3 shadow-xs">
+            <AlertCircle className="w-6 h-6 text-amber-600" />
+          </div>
+          <h3 className="text-base font-bold text-slate-900">
+            Department Assignment Required
+          </h3>
+          <p className="text-xs text-slate-600 mt-2 max-w-md mx-auto leading-relaxed">
+            You are signed in as Head of Department (HOD), but your account has not yet been linked to an official academic department by the Institutional Administrator.
+          </p>
+          <div className="mt-4 p-3 bg-white rounded-xl border border-amber-200 inline-block text-left text-xs text-slate-700 max-w-md">
+            <p className="font-semibold text-slate-800">Action Required:</p>
+            <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+              Please contact the Administrator to assign your designated discipline (e.g., EEE, CSE, ECE). Once assigned, your department's academic structure, class sections, subjects, faculty, and student rosters will automatically appear here.
+            </p>
+          </div>
+        </div>
+      ) : filteredDepts.length === 0 ? (
         <div className="bg-white p-12 text-center rounded-lg border border-[#E2E8F0] shadow-2xs">
           <Building2 className="w-12 h-12 text-slate-300 mx-auto mb-3" />
           <h3 className="text-sm font-bold text-slate-800">No Academic Departments Found</h3>
@@ -768,12 +868,24 @@ export const DepartmentsModule: React.FC<DepartmentsModuleProps> = ({ onNavigate
                     Phone / Extension
                   </label>
                   <input
-                    type="text"
-                    placeholder="+91 98450 11223"
+                    type="tel"
+                    inputMode="numeric"
+                    placeholder="9876543210"
+                    maxLength={10}
                     value={phone}
-                    onChange={e => setPhone(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-[#E2E8F0] rounded-md text-xs focus:bg-white focus:outline-none"
+                    onChange={e => setPhone(sanitizePhoneInput(e.target.value))}
+                    onKeyDown={handlePhoneKeyDown}
+                    className={`w-full px-3 py-2 border rounded-md text-xs focus:outline-none ${
+                      phone && !isValid10DigitPhone(phone)
+                        ? 'border-red-500 bg-red-50/20'
+                        : 'border-[#E2E8F0] bg-slate-50 focus:bg-white'
+                    }`}
                   />
+                  {phone && !isValid10DigitPhone(phone) && (
+                    <p className="text-[10px] text-red-600 mt-1 font-medium">
+                      Phone number must be exactly 10 digits.
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -839,8 +951,9 @@ export const DepartmentsModule: React.FC<DepartmentsModuleProps> = ({ onNavigate
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmitting}
-                  className="px-4 py-2 rounded-md bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-semibold transition-all shadow-xs cursor-pointer disabled:opacity-50"
+                  disabled={isSubmitting || Boolean(phone.trim() && !isValid10DigitPhone(phone))}
+                  title={Boolean(phone.trim() && !isValid10DigitPhone(phone)) ? 'Phone number must be exactly 10 digits.' : undefined}
+                  className="px-4 py-2 rounded-md bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-semibold transition-all shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {isSubmitting ? 'Saving...' : editingDept ? 'Update Department' : 'Create Department'}
                 </button>
@@ -982,18 +1095,24 @@ export const DepartmentsModule: React.FC<DepartmentsModuleProps> = ({ onNavigate
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       {deptSecs.map(sec => {
-                        const secStudents = users.filter(
-                          u =>
-                            u.role === 'student' &&
-                            (u.departmentCode?.toLowerCase() === selectedDeptForStructure.code.toLowerCase() ||
-                              u.department?.toLowerCase() === selectedDeptForStructure.name.toLowerCase()) &&
-                            (u.section === sec.sectionName || u.section === sec.sectionName.replace('Section ', ''))
-                        );
+                        const normSec = (sec.sectionName || '').replace(/^Section\s+/i, '').trim().toUpperCase();
+                        const secStudents = users.filter(u => {
+                          if (u.role !== 'student') return false;
+                          const deptMatch =
+                            u.departmentCode?.toLowerCase() === selectedDeptForStructure.code.toLowerCase() ||
+                            u.department?.toLowerCase() === selectedDeptForStructure.name.toLowerCase();
+                          if (!deptMatch) return false;
+                          const uYear = u.semester ? Math.ceil(u.semester / 2) : (u.currentAcademicYear ? parseInt(u.currentAcademicYear, 10) : 0);
+                          if (uYear > 0 && sec.yearNumber > 0 && uYear !== sec.yearNumber) return false;
+                          const normUserSec = (u.section || '').replace(/^Section\s+/i, '').trim().toUpperCase();
+                          return normUserSec === normSec;
+                        });
 
-                        const secSubjects = subjects.filter(
-                          s =>
-                            (s.department?.toLowerCase() === selectedDeptForStructure.name.toLowerCase() ||
-                              s.department?.toLowerCase() === selectedDeptForStructure.code.toLowerCase())
+                        // Calculate actual unique subjects assigned specifically to this section
+                        const secSubjects = getSectionAssignedSubjects(
+                          subjects,
+                          sec,
+                          selectedDeptForStructure.code
                         );
 
                         return (
@@ -1045,7 +1164,9 @@ export const DepartmentsModule: React.FC<DepartmentsModuleProps> = ({ onNavigate
                               </div>
                               <div>
                                 <span className="text-[10px] text-slate-400 font-bold uppercase block">Assigned Subjects</span>
-                                <span className="font-bold text-slate-900">{secSubjects.length} Courses</span>
+                                <span className="font-bold text-slate-900">
+                                  {secSubjects.length} {secSubjects.length === 1 ? 'Course' : 'Courses'}
+                                </span>
                               </div>
                             </div>
 

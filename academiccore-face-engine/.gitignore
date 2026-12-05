@@ -35,6 +35,7 @@ dist/
 build/
 out/
 coverage/
+*.tsbuildinfo
 
 # Logs
 *.log

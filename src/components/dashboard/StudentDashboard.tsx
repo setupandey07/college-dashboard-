@@ -26,13 +26,15 @@ import { useAcademicData } from '../../context/AcademicDataContext';
 import { useAuth } from '../../context/AuthContext';
 import { NavTab } from '../layout/Sidebar';
 import { resolveStudentAttendance, computeAttendanceAggregate } from '../../lib/attendanceCalculations';
-import { TimetableDay, DEFAULT_TIMETABLE_SLOTS } from '../../services/firestore';
+import { TimetableDay, DEFAULT_TIMETABLE_SLOTS, normalizeTimetableSlots } from '../../services/firestore';
+import { getSectionAssignedSubjects, synchronizeDepartmentYearSubjects } from '../../lib/subjectSync';
 import {
   CampusHeroIllustration,
   SmartTechBooksIllustration,
   AcademicExcellenceIllustration
 } from '../common/AcademicIllustrations';
 import { MetricValueSkeleton } from '../common/LoadingSkeleton';
+import { useDynamicGreeting } from '../../lib/dynamicGreeting';
 
 interface StudentDashboardProps {
   onNavigate: (tab: NavTab) => void;
@@ -47,6 +49,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   const {
     subjects,
     studentAttendance,
+    personalAttendanceRecords,
     attendanceSessions,
     studentMarks,
     innovationProjects,
@@ -78,35 +81,9 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   const studentSem = Number(currentUser.semester) || 0;
   const studentSec = (currentUser.section || '').trim();
   const normalizedSec = studentSec.replace(/^Section\s+/i, '').trim().toUpperCase();
-
-  // Filter subjects strictly matching student's saved department, enrolled semester, and section
-  const myClassSubjects = subjects.filter(s => {
-    if (!studentDeptCode) return false;
-
-    const subDeptCode = (s.departmentCode || '').toUpperCase().trim();
-    const subDeptName = (s.department || '').toLowerCase().trim();
-    const deptMatch =
-      subDeptCode === studentDeptCode ||
-      (studentDeptName && (subDeptName === studentDeptName.toLowerCase() || subDeptName.includes(studentDeptCode.toLowerCase())));
-    if (!deptMatch) return false;
-
-    // Strict Semester Matching: Student in Semester 3 must ONLY see Semester 3 subjects
-    if (studentSem > 0 && s.semester) {
-      if (s.semester !== studentSem) return false;
-    } else if (studentSem > 0 && !s.semester) {
-      const sYear = s.year || 0;
-      const stuYear = Math.ceil(studentSem / 2);
-      if (sYear > 0 && sYear !== stuYear) return false;
-    }
-
-    // Strict Section Matching: Subject assigned to Section A must NOT leak to Section B
-    const sSecNorm = (s.section || '').replace(/^Section\s+/i, '').trim().toUpperCase();
-    if (normalizedSec && sSecNorm && sSecNorm !== 'ALL' && sSecNorm !== normalizedSec) {
-      return false;
-    }
-
-    return true;
-  });
+  const stuYear = studentSem > 0
+    ? Math.ceil(studentSem / 2)
+    : (currentUser.currentAcademicYear ? Number(currentUser.currentAcademicYear.charAt(0)) : 1);
 
   // Filter section details strictly for student's department, year/semester, and section
   const mySection = sections.find(s => {
@@ -118,7 +95,6 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       (studentDeptName && secDeptName === studentDeptName.toLowerCase());
     if (!deptMatch) return false;
 
-    const stuYear = studentSem > 0 ? Math.ceil(studentSem / 2) : 0;
     if (stuYear > 0 && s.yearNumber !== stuYear) return false;
 
     if (normalizedSec) {
@@ -128,6 +104,19 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
     return s.status !== 'inactive';
   });
+
+  // Unique subjects assigned strictly to student's department, year/semester, and section
+  const myClassSubjects = getSectionAssignedSubjects(
+    subjects,
+    mySection || {
+      departmentCode: studentDeptCode,
+      departmentName: studentDeptName,
+      yearNumber: stuYear,
+      semester: studentSem > 0 ? studentSem : undefined,
+      sectionName: studentSec || 'Section A'
+    },
+    studentDeptCode
+  );
 
   // Assessment marks for target student: Strictly isolated to authenticated student (0 for Admin)
   const myMarks = isRealStudent
@@ -139,13 +128,15 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       )
     : [];
 
-  // Authoritative real database attendance records: Strictly isolated to authenticated student (0 for Admin)
+  // Authoritative real database attendance records: Strictly isolated to authenticated student across enrolled courses
   const effectiveAttendance = isRealStudent
     ? resolveStudentAttendance(
         targetStudentId,
         targetRegId,
         attendanceSessions,
-        studentAttendance
+        studentAttendance,
+        myClassSubjects,
+        personalAttendanceRecords
       )
     : [];
 
@@ -153,8 +144,8 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   const { totalClasses, attendedClasses: totalAttended, absentClasses: totalAbsent, percentage: overallPercentage } =
     computeAttendanceAggregate(effectiveAttendance);
 
-  // Low attendance subjects (< 75%)
-  const shortageSubjects = isRealStudent ? effectiveAttendance.filter(a => a.percentage < 75) : [];
+  // Low attendance subjects (< 75% cutoff among subjects with conducted lectures)
+  const shortageSubjects = isRealStudent ? effectiveAttendance.filter(a => a.totalClasses > 0 && a.percentage < 75) : [];
 
   // Real database assessment records for student
   const enteredSubjectMarks = myMarks.filter(sm =>
@@ -216,31 +207,49 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   }[] = [];
 
   if (studentTimetable && studentTimetable.schedule?.[currentWeekDay]) {
-    const slotsCfg = studentTimetable.slotsConfig || DEFAULT_TIMETABLE_SLOTS;
+    const slotsCfg = normalizeTimetableSlots(studentTimetable.slotsConfig);
+    const handledLabGroupIds = new Set<string>();
+
     slotsCfg.forEach(slot => {
       const cell = studentTimetable.schedule[currentWeekDay]?.[slot.id];
       if (cell) {
-        todayStudentSlots.push({
-          slotId: slot.id,
-          timeLabel: `${slot.timeRange} (${slot.label})`,
-          subjectCode: cell.subjectCode,
-          subjectName: cell.subjectName,
-          facultyName: cell.facultyName || 'Instructor',
-          room: cell.roomNumber || cell.room || mySection?.roomNumber || 'Room 101',
-          type: cell.type
-        });
+        if (cell.labGroupId) {
+          if (handledLabGroupIds.has(cell.labGroupId)) return;
+          handledLabGroupIds.add(cell.labGroupId);
+
+          const timeDisplay = cell.timeRange
+            ? `${cell.timeRange} (${cell.occupiedPeriods ? cell.occupiedPeriods.map(p => `P${p}`).join(', ') : 'Periods 1–3'})`
+            : `${slot.timeRange} (Lab Practical)`;
+
+          todayStudentSlots.push({
+            slotId: slot.id,
+            timeLabel: timeDisplay,
+            subjectCode: cell.subjectCode,
+            subjectName: `${cell.subjectName} (3-Period Lab)`,
+            facultyName: cell.facultyName || 'Instructor',
+            room: cell.roomNumber || cell.room || mySection?.roomNumber || 'Lab 101',
+            type: 'lab'
+          });
+        } else {
+          todayStudentSlots.push({
+            slotId: slot.id,
+            timeLabel: `${slot.timeRange} (${slot.label})`,
+            subjectCode: cell.subjectCode,
+            subjectName: cell.subjectName,
+            facultyName: cell.facultyName || 'Instructor',
+            room: cell.roomNumber || cell.room || mySection?.roomNumber || 'Room 101',
+            type: cell.type
+          });
+        }
       }
     });
   }
 
-  const getTimeGreeting = () => {
-    const hour = new Date().getHours();
-    if (hour < 12) return 'Good Morning';
-    if (hour < 17) return 'Good Afternoon';
-    return 'Good Evening';
-  };
-
-  const userDisplayName = currentUser?.name ? currentUser.name.split(' ')[0] : 'Student';
+  // Dynamic greeting based on real device local time
+  const { emoji: greetingEmoji, greeting: greetingText, displayName: userDisplayName } = useDynamicGreeting(
+    currentUser,
+    'Student'
+  );
 
   return (
     <div className="space-y-6">
@@ -263,9 +272,9 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       <div className="bg-gradient-to-r from-[#EBF5EF] via-[#EDF6F1] to-[#E5F2EA] border border-[#DCEBE2] rounded-2xl p-6 sm:p-7 relative overflow-hidden flex flex-col md:flex-row md:items-center justify-between gap-6 shadow-xs">
         <div className="z-10 max-w-xl">
           <div className="flex items-center gap-3">
-            <span className="text-3xl animate-bounce">👋</span>
+            <span className="text-3xl animate-bounce">{greetingEmoji}</span>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-[#14382C] tracking-tight">
-              {getTimeGreeting()}, {userDisplayName}
+              {greetingText}{userDisplayName ? `, ${userDisplayName}` : ''}
             </h1>
           </div>
           <div className="flex items-center gap-2 mt-2 flex-wrap">

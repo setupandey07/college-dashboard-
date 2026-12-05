@@ -21,6 +21,12 @@ import { useAuth } from '../../context/AuthContext';
 import { AcademicSection } from '../../services/firestore/sections';
 import { DepartmentInfo } from '../../types';
 import { ClassDetailsModule } from './ClassDetailsModule';
+import {
+  synchronizeDepartmentYearSubjects,
+  getSectionFacultyAssignment,
+  getSectionAssignedSubjects,
+  normalizeSectionCode
+} from '../../lib/subjectSync';
 
 interface ClassroomsModuleProps {
   onNavigateToSyllabus?: (subjectId: string) => void;
@@ -132,29 +138,32 @@ export const ClassroomsModule: React.FC<ClassroomsModuleProps> = ({ onNavigateTo
         assignedSubIds.add(currentUser.assignedSubjectId);
       }
 
-      // Find subjects this faculty teaches
-      const mySubjects = subjects.filter(
-        s => assignedSubIds.has(s.id) || assignedSubIds.has(s.code) || s.facultyId === currentUser?.id
-      );
-
       return sections.filter(sec => {
         if (sec.status === 'inactive') return false;
         // Check if faculty is the class teacher
         if (sec.classTeacherId === currentUser?.id) return true;
 
-        // Check if faculty teaches a subject in this classroom
-        const normClassSec = normalizeSec(sec.sectionName);
         const secDeptCode = (sec.departmentCode || '').toUpperCase().trim();
 
-        return mySubjects.some(sub => {
-          if (sub.classId && sub.classId === sec.id) return true;
-          const subDeptCode = (sub.departmentCode || '').toUpperCase().trim();
-          const subDeptName = (sub.department || '').toLowerCase().trim();
-          const matchDept = subDeptCode === secDeptCode || (sec.departmentName && subDeptName === sec.departmentName.toLowerCase().trim());
-          const subYear = sub.year || (sub.semester ? Math.ceil(sub.semester / 2) : 0);
-          const matchYear = subYear === sec.yearNumber;
-          const matchSec = normalizeSec(sub.section) === normClassSec;
-          return matchDept && matchYear && matchSec;
+        // Check if matching teachingAssignments
+        if (Array.isArray(currentUser?.teachingAssignments)) {
+          const hasTeachingAssignment = currentUser.teachingAssignments.some(ta => {
+            const matchDept = !secDeptCode || ta.departmentCode?.toUpperCase() === secDeptCode;
+            const matchYear = !sec.yearNumber || ta.academicYear === sec.academicYear || Math.ceil(ta.semester / 2) === sec.yearNumber;
+            const matchSec = normalizeSec(ta.section) === normalizeSec(sec.sectionName);
+            return matchDept && matchYear && matchSec;
+          });
+          if (hasTeachingAssignment) return true;
+        }
+
+        // Check unique assigned subjects for this classroom section
+        const classSubs = getSectionAssignedSubjects(subjects, sec, secDeptCode);
+        return classSubs.some(sub => {
+          const assignment = getSectionFacultyAssignment(sub, sec.sectionName);
+          const isAssigned = assignment.facultyId === currentUser?.id;
+          const isDirect = sub.facultyId === currentUser?.id;
+          const isIdMatch = assignedSubIds.has(sub.id) || (sub.code && assignedSubIds.has(sub.code));
+          return isAssigned || isDirect || isIdMatch;
         });
       });
     }
@@ -414,13 +423,12 @@ export const ClassroomsModule: React.FC<ClassroomsModuleProps> = ({ onNavigateTo
             const secDeptCode = (sec.departmentCode || '').toUpperCase().trim();
             const normSec = normalizeSec(sec.sectionName);
 
-            // Count subjects strictly assigned to this classroom
-            const secSubjects = subjects.filter(sub => {
-              if (sub.classId && sub.classId === sec.id) return true;
-              const subDept = (sub.departmentCode || '').toUpperCase().trim();
-              const subYear = sub.year || (sub.semester ? Math.ceil(sub.semester / 2) : 0);
-              return subDept === secDeptCode && subYear === sec.yearNumber && normalizeSec(sub.section) === normSec;
-            });
+            // Count unique subjects assigned specifically to this classroom section
+            const secSubjects = getSectionAssignedSubjects(
+              subjects,
+              sec,
+              secDeptCode
+            );
 
             // Count students in this classroom
             const studentCount = students.filter(s => {
@@ -457,7 +465,9 @@ export const ClassroomsModule: React.FC<ClassroomsModuleProps> = ({ onNavigateTo
                       <BookOpen className="w-3.5 h-3.5 text-indigo-500" />
                       Class Subjects
                     </span>
-                    <span className="font-bold text-slate-800">{secSubjects.length} courses</span>
+                    <span className="font-bold text-slate-800">
+                      {secSubjects.length} {secSubjects.length === 1 ? 'course' : 'courses'}
+                    </span>
                   </div>
 
                   <div className="flex items-center justify-between text-slate-600">

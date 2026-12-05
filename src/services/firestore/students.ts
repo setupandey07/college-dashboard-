@@ -10,9 +10,10 @@ import {
   Unsubscribe,
   serverTimestamp
 } from 'firebase/firestore';
-import { db, sanitizeForFirestore } from '../../lib/firebase';
+import { db, auth, sanitizeForFirestore } from '../../lib/firebase';
 import { handleFirestoreError, OperationType } from '../../lib/errors';
 import { UserProfile } from '../../types';
+import { isAuthorizedDevAdminIdentity } from '../../lib/authHelpers';
 
 export interface StudentRecord {
   id: string;
@@ -92,6 +93,15 @@ export async function getStudents(): Promise<StudentRecord[]> {
 }
 
 export async function saveStudent(student: StudentRecord): Promise<void> {
+  const currentAuth = auth?.currentUser;
+  // Security Guard: HODs and non-admins cannot register or overwrite another student's record
+  if (currentAuth && currentAuth.uid && currentAuth.uid !== student.userId && currentAuth.uid !== student.id) {
+    const isCallerAdmin = isAuthorizedDevAdminIdentity(currentAuth.email || '', currentAuth.uid);
+    if (!isCallerAdmin) {
+      throw new Error('Access Denied: Only institutional Administrators can register or overwrite student records.');
+    }
+  }
+
   const path = `${COLLECTION}/${student.id}`;
   try {
     const docRef = doc(db, COLLECTION, student.id);
@@ -182,6 +192,15 @@ export async function createOrUpdateStudentProfile(
 }
 
 export async function deleteStudent(studentId: string): Promise<void> {
+  const currentAuth = auth?.currentUser;
+  // Security Guard: Only Administrator can delete student accounts
+  if (currentAuth) {
+    const isCallerAdmin = isAuthorizedDevAdminIdentity(currentAuth.email || '', currentAuth.uid);
+    if (!isCallerAdmin) {
+      throw new Error('Access Denied: Only institutional Administrators are authorized to delete student records.');
+    }
+  }
+
   const path = `${COLLECTION}/${studentId}`;
   try {
     const docRef = doc(db, COLLECTION, studentId);
@@ -192,6 +211,15 @@ export async function deleteStudent(studentId: string): Promise<void> {
 }
 
 export async function updateStudentProfile(studentId: string, partial: Partial<StudentRecord> & Record<string, any>): Promise<void> {
+  const currentAuth = auth?.currentUser;
+  // Security Guard: HODs and non-admins cannot modify another student's account
+  if (currentAuth && currentAuth.uid && currentAuth.uid !== studentId) {
+    const isCallerAdmin = isAuthorizedDevAdminIdentity(currentAuth.email || '', currentAuth.uid);
+    if (!isCallerAdmin) {
+      throw new Error('Access Denied: You are not authorized to modify another student\'s account.');
+    }
+  }
+
   const path = `${COLLECTION}/${studentId}`;
   try {
     const docRef = doc(db, COLLECTION, studentId);

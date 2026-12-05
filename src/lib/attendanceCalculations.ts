@@ -1,4 +1,4 @@
-import { AttendanceSession, StudentSubjectAttendance } from '../types';
+import { AttendanceSession, StudentSubjectAttendance, Subject, PersonalAttendanceRecord } from '../types';
 
 export interface AttendanceAggregate {
   totalClasses: number;
@@ -11,26 +11,32 @@ export interface AttendanceAggregate {
 
 /**
  * Resolves a student's authoritative subject-wise attendance by merging:
- * 1. Live attendanceSessions (provides instantaneous 0ms updates and covers newly marked sessions)
- * 2. Firestore studentAttendance summaries (provides persistent database records)
+ * 1. Personal individual lecture records (from 'attendance' collection)
+ * 2. Live attendanceSessions (covers newly marked sessions)
+ * 3. Firestore studentAttendance summaries (provides persistent database records)
  *
  * Guarantees:
  * - 100% deduplication by subject code (prevents duplicate subject rows and doubled numbers)
  * - Strict real user isolation (matches by either studentId or registration USN)
+ * - Subject-Wise Enrolled Course Scoping: When enrolledSubjects is provided, strictly filters
+ *   to enrolled courses. Any enrolled subject with no sessions conducted returns 0 metrics
+ *   with an empty state rather than dummy numbers.
  * - Accurate recalculation of total, attended, absent, percentage, and regulatory standing
  */
 export function resolveStudentAttendance(
   targetStudentId?: string,
   targetRegId?: string,
   attendanceSessions: AttendanceSession[] = [],
-  studentAttendanceSummaries: StudentSubjectAttendance[] = []
+  studentAttendanceSummaries: StudentSubjectAttendance[] = [],
+  enrolledSubjects?: Subject[],
+  personalAttendanceRecords: PersonalAttendanceRecord[] = []
 ): StudentSubjectAttendance[] {
   const tid = (targetStudentId || '').trim().toLowerCase();
   const treg = (targetRegId || '').trim().toLowerCase();
 
   if (!tid && !treg) return [];
 
-  // 1. Filter summaries belonging to this student
+  // 1. Filter persistent summaries belonging to this student
   const matchedSummaries = studentAttendanceSummaries.filter(a => {
     if (!a.studentId && !a.usn) return false;
     const sid = (a.studentId || '').trim().toLowerCase();
@@ -53,7 +59,51 @@ export function resolveStudentAttendance(
     }
   }
 
-  // 2. Derive attendance dynamically from all live/optimistic attendanceSessions
+  // 2. Derive attendance dynamically from personal attendance records (individual lecture docs)
+  const personalBySub = new Map<string, PersonalAttendanceRecord[]>();
+  for (const rec of personalAttendanceRecords) {
+    const key = (rec.subjectCode || rec.subjectId || '').trim().toUpperCase();
+    if (!key) continue;
+    const list = personalBySub.get(key) || [];
+    list.push(rec);
+    personalBySub.set(key, list);
+  }
+
+  const personalDerivedBySub = new Map<string, StudentSubjectAttendance>();
+  personalBySub.forEach((records, subKey) => {
+    const first = records[0];
+    const total = records.length;
+    const attended = records.filter(r => r.status === 'present').length;
+    const absent = Math.max(0, total - attended);
+    const percentage = total > 0 ? Number(((attended / total) * 100).toFixed(1)) : 0;
+    const status: 'safe' | 'warning' | 'critical' =
+      percentage >= 75 ? 'safe' : percentage >= 65 ? 'warning' : 'critical';
+
+    const presentDates = records
+      .filter(r => r.status === 'present' && r.date)
+      .map(r => r.date);
+    presentDates.sort().reverse();
+    const lastAttended = presentDates[0] || '';
+
+    personalDerivedBySub.set(subKey, {
+      id: `${targetStudentId || targetRegId}_${first.subjectCode}`,
+      studentId: targetStudentId || '',
+      usn: targetRegId || '',
+      studentName: '',
+      subjectId: first.subjectId || '',
+      subjectCode: first.subjectCode,
+      subjectName: first.subjectName,
+      facultyName: first.facultyName || 'Course Faculty',
+      totalClasses: total,
+      attendedClasses: attended,
+      absentClasses: absent,
+      percentage,
+      lastAttended,
+      status
+    });
+  });
+
+  // 3. Derive attendance dynamically from live/optimistic attendanceSessions
   const sessionsForStudent = attendanceSessions.filter(sess =>
     sess.records?.some(r => {
       const rid = (r.studentId || '').trim().toLowerCase();
@@ -71,7 +121,7 @@ export function resolveStudentAttendance(
     sessionsBySub.set(key, list);
   }
 
-  const derivedBySub = new Map<string, StudentSubjectAttendance>();
+  const sessionsDerivedBySub = new Map<string, StudentSubjectAttendance>();
   sessionsBySub.forEach((sessions, subKey) => {
     const first = sessions[0];
     const total = sessions.length;
@@ -104,7 +154,7 @@ export function resolveStudentAttendance(
       return (tid && (rid === tid || rusn === tid)) || (treg && (rid === treg || rusn === treg));
     });
 
-    derivedBySub.set(subKey, {
+    sessionsDerivedBySub.set(subKey, {
       id: `${targetStudentId || targetRegId}_${first.subjectCode}`,
       studentId: targetStudentId || '',
       usn: targetRegId || '',
@@ -122,37 +172,153 @@ export function resolveStudentAttendance(
     });
   });
 
-  // 3. Merge: Combine derived and summary, picking the most authoritative data per subject
-  const allSubKeys = new Set([...summaryBySub.keys(), ...derivedBySub.keys()]);
-  const finalAttendance: StudentSubjectAttendance[] = [];
+  // 4. Merge all sources per subject code
+  const allSubKeys = new Set([
+    ...summaryBySub.keys(),
+    ...personalDerivedBySub.keys(),
+    ...sessionsDerivedBySub.keys()
+  ]);
+
+  const mergedBySub = new Map<string, StudentSubjectAttendance>();
 
   allSubKeys.forEach(subKey => {
     const summary = summaryBySub.get(subKey);
-    const derived = derivedBySub.get(subKey);
+    const personal = personalDerivedBySub.get(subKey);
+    const session = sessionsDerivedBySub.get(subKey);
 
-    if (derived && summary) {
-      // If derived has equal or more sessions, use derived to reflect fresh/optimistic sessions
-      // Otherwise retain summary if summary has more total classes (e.g. historical data)
-      if (derived.totalClasses >= summary.totalClasses) {
-        finalAttendance.push({
-          ...summary,
-          ...derived,
-          facultyName: derived.facultyName || summary.facultyName
-        });
-      } else {
-        finalAttendance.push(summary);
+    // Pick highest fidelity data: session/personal records reflect fresh sessions
+    const candidates = [personal, session, summary].filter(Boolean) as StudentSubjectAttendance[];
+    if (candidates.length === 0) return;
+
+    // Pick the candidate with the highest totalClasses, preferring detailed personal/session over summary
+    let best = candidates[0];
+    for (const c of candidates) {
+      if (c.totalClasses > best.totalClasses) {
+        best = c;
       }
-    } else if (derived) {
-      finalAttendance.push(derived);
-    } else if (summary) {
-      finalAttendance.push(summary);
     }
+
+    // Merge names if missing in best
+    mergedBySub.set(subKey, {
+      ...best,
+      facultyName: best.facultyName || summary?.facultyName || session?.facultyName || 'Course Faculty',
+      subjectName: best.subjectName || summary?.subjectName || session?.subjectName || subKey
+    });
   });
 
-  // Sort by subject code
-  finalAttendance.sort((a, b) => a.subjectCode.localeCompare(b.subjectCode));
+  // 5. Subject-Wise Enrolled Courses Scoping (Requirement 2)
+  if (enrolledSubjects !== undefined) {
+    const finalAttendance: StudentSubjectAttendance[] = [];
 
+    enrolledSubjects.forEach(sub => {
+      const subKey = (sub.code || sub.id).trim().toUpperCase();
+      const existing = mergedBySub.get(subKey);
+
+      if (existing && existing.totalClasses > 0) {
+        finalAttendance.push({
+          ...existing,
+          subjectId: sub.id,
+          subjectCode: sub.code,
+          subjectName: sub.name,
+          facultyName: existing.facultyName || sub.facultyName || 'Course Faculty'
+        });
+      } else {
+        // Enrolled subject with no attendance records yet: clean zero empty state
+        finalAttendance.push({
+          id: `${targetStudentId || targetRegId}_${sub.code}`,
+          studentId: targetStudentId || '',
+          usn: targetRegId || '',
+          studentName: '',
+          subjectId: sub.id,
+          subjectCode: sub.code,
+          subjectName: sub.name,
+          facultyName: sub.facultyName || 'Course Faculty',
+          totalClasses: 0,
+          attendedClasses: 0,
+          absentClasses: 0,
+          percentage: 0,
+          lastAttended: '',
+          status: 'safe'
+        });
+      }
+    });
+
+    finalAttendance.sort((a, b) => a.subjectCode.localeCompare(b.subjectCode));
+    return finalAttendance;
+  }
+
+  // Fallback if enrolledSubjects not provided (e.g. general callers)
+  const finalAttendance = Array.from(mergedBySub.values());
+  finalAttendance.sort((a, b) => a.subjectCode.localeCompare(b.subjectCode));
   return finalAttendance;
+}
+
+/**
+ * Extracts and formats the student's personal attendance history logs.
+ * Guarantees that only their own lecture records are returned, with zero classmate info.
+ */
+export function getStudentPersonalAttendanceHistory(
+  targetStudentId?: string,
+  targetRegId?: string,
+  personalAttendanceRecords: PersonalAttendanceRecord[] = [],
+  attendanceSessions: AttendanceSession[] = [],
+  enrolledSubjects?: Subject[]
+): PersonalAttendanceRecord[] {
+  const tid = (targetStudentId || '').trim().toLowerCase();
+  const treg = (targetRegId || '').trim().toLowerCase();
+
+  if (!tid && !treg) return [];
+
+  const historyMap = new Map<string, PersonalAttendanceRecord>();
+
+  // 1. Ingest from personal lecture records
+  for (const rec of personalAttendanceRecords) {
+    if (rec.id) {
+      historyMap.set(rec.id, rec);
+    }
+  }
+
+  // 2. Also derive from attendanceSessions (for local/optimistic sessions)
+  for (const sess of attendanceSessions) {
+    const matched = sess.records?.find(r => {
+      const rid = (r.studentId || '').trim().toLowerCase();
+      const rusn = (r.usn || '').trim().toLowerCase();
+      return (tid && (rid === tid || rusn === tid)) || (treg && (rid === treg || rusn === treg));
+    });
+
+    if (matched) {
+      const recId = `${sess.id}_${matched.studentId || tid}`;
+      if (!historyMap.has(recId)) {
+        historyMap.set(recId, {
+          id: recId,
+          sessionId: sess.id,
+          date: sess.date,
+          slot: sess.slot || '',
+          subjectId: sess.subjectId,
+          subjectCode: sess.subjectCode,
+          subjectName: sess.subjectName,
+          facultyName: sess.facultyName || 'Course Faculty',
+          status: matched.status || 'present',
+          section: sess.section,
+          semester: sess.semester,
+          topicCovered: sess.topicCovered || ''
+        });
+      }
+    }
+  }
+
+  let list = Array.from(historyMap.values());
+
+  // 3. Filter by enrolledSubjects if provided
+  if (enrolledSubjects && enrolledSubjects.length > 0) {
+    const validCodes = new Set(enrolledSubjects.map(s => (s.code || s.id).trim().toUpperCase()));
+    list = list.filter(r => validCodes.has((r.subjectCode || r.subjectId || '').trim().toUpperCase()));
+  }
+
+  // 4. Sort by date descending
+  list.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+
+  return list;
 }
 
 /**

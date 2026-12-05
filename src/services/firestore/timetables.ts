@@ -71,9 +71,9 @@ export const DEFAULT_TIMETABLE_SLOTS: TimetableSlotConfig[] = [
     id: 'lunch',
     period: 0,
     label: 'Lunch Break',
-    startTime: '12:50',
+    startTime: '13:00',
     endTime: '14:00',
-    timeRange: '12:50 PM – 2:00 PM',
+    timeRange: '1:00 PM – 2:00 PM',
     isBreak: true
   },
   {
@@ -117,6 +117,11 @@ export interface TimetableCell {
   labGroupId?: string; // unique group ID linking all 3 consecutive slots
   labSlotIndex?: number; // 0 (start), 1 (middle), 2 (end)
   labDurationSlots?: number; // 3
+  occupiedSlotIds?: string[]; // e.g. ['p1', 'p2', 'p3']
+  occupiedPeriods?: number[]; // e.g. [1, 2, 3]
+  startTime?: string; // e.g. '09:00'
+  endTime?: string; // e.g. '11:50'
+  timeRange?: string; // e.g. '9:00 AM – 11:50 AM'
 }
 
 export type TimetableSchedule = {
@@ -140,6 +145,11 @@ export interface ClassTimetable {
 
 const COLLECTION = 'timetables';
 
+export function normalizeTimetableSlots(slotsConfig?: TimetableSlotConfig[]): TimetableSlotConfig[] {
+  // Always enforce the institutional canonical time slots and breaks
+  return DEFAULT_TIMETABLE_SLOTS;
+}
+
 export function subscribeAllTimetables(
   onData: (timetables: ClassTimetable[]) => void,
   onError?: (err: Error) => void
@@ -157,7 +167,7 @@ export function subscribeAllTimetables(
           departmentName: data.departmentName || '',
           academicYear: data.academicYear || '',
           sectionName: data.sectionName || '',
-          slotsConfig: data.slotsConfig && data.slotsConfig.length > 0 ? data.slotsConfig : DEFAULT_TIMETABLE_SLOTS,
+          slotsConfig: normalizeTimetableSlots(data.slotsConfig),
           schedule: data.schedule || {}
         } as ClassTimetable;
       });
@@ -191,7 +201,7 @@ export function subscribeTimetable(
           departmentName: data.departmentName || '',
           academicYear: data.academicYear || '',
           sectionName: data.sectionName || '',
-          slotsConfig: data.slotsConfig && data.slotsConfig.length > 0 ? data.slotsConfig : DEFAULT_TIMETABLE_SLOTS,
+          slotsConfig: normalizeTimetableSlots(data.slotsConfig),
           schedule: data.schedule || {}
         } as ClassTimetable);
       } else {
@@ -222,7 +232,7 @@ export async function getTimetable(sectionId: string): Promise<ClassTimetable | 
       departmentName: data.departmentName || '',
       academicYear: data.academicYear || '',
       sectionName: data.sectionName || '',
-      slotsConfig: data.slotsConfig && data.slotsConfig.length > 0 ? data.slotsConfig : DEFAULT_TIMETABLE_SLOTS,
+      slotsConfig: normalizeTimetableSlots(data.slotsConfig),
       schedule: data.schedule || {}
     } as ClassTimetable;
   } catch (error) {
@@ -260,6 +270,42 @@ export async function saveTimetable(timetable: ClassTimetable): Promise<void> {
     throw error;
   }
 }
+
+export interface LabConsecutiveBlockConfig {
+  slotIds: string[];
+  periods: number[];
+  startTime: string;
+  endTime: string;
+  timeRange: string;
+  sessionTitle: string;
+}
+
+export const LAB_CONSECUTIVE_BLOCK_CONFIGS: Record<string, LabConsecutiveBlockConfig> = {
+  p1: {
+    slotIds: ['p1', 'p2', 'p3'],
+    periods: [1, 2, 3],
+    startTime: '09:00',
+    endTime: '11:50',
+    timeRange: '9:00 AM – 11:50 AM',
+    sessionTitle: 'Morning Session (Periods 1, 2, 3)'
+  },
+  p2: {
+    slotIds: ['p2', 'p3', 'p4'],
+    periods: [2, 3, 4],
+    startTime: '10:00',
+    endTime: '12:50',
+    timeRange: '10:00 AM – 12:50 PM',
+    sessionTitle: 'Morning Session (Periods 2, 3, 4)'
+  },
+  p5: {
+    slotIds: ['p5', 'p6', 'p7'],
+    periods: [5, 6, 7],
+    startTime: '14:00',
+    endTime: '16:50',
+    timeRange: '2:00 PM – 4:50 PM',
+    sessionTitle: 'Afternoon Session (Periods 5, 6, 7)'
+  }
+};
 
 export const LAB_CONSECUTIVE_SLOT_MAP: Record<string, string[]> = {
   p1: ['p1', 'p2', 'p3'], // 9:00 AM – 11:50 AM (Morning Block A)
@@ -343,13 +389,27 @@ export async function assignLabTimetableSlots(
   startSlotId: string,
   cell: TimetableCell
 ): Promise<{ success: boolean; affectedSlotIds: string[] }> {
-  const consecutiveSlots = LAB_CONSECUTIVE_SLOT_MAP[startSlotId];
-  if (!consecutiveSlots) {
+  const blockConfig = LAB_CONSECUTIVE_BLOCK_CONFIGS[startSlotId];
+  if (!blockConfig) {
+    let reason = '';
+    if (startSlotId === 'p3') {
+      reason = 'Starting at Period 3 (11:00 AM) cannot accommodate 3 full periods without overlapping lunch break (1:00 PM – 2:00 PM).';
+    } else if (startSlotId === 'p4') {
+      reason = 'Only Period 4 remains in the morning session before lunch break (1:00 PM – 2:00 PM).';
+    } else if (startSlotId === 'p6' || startSlotId === 'p7') {
+      reason = 'Not enough consecutive periods remain in the afternoon session to complete 3 periods within 5:00 PM.';
+    } else if (startSlotId === 'lunch') {
+      reason = 'Classes or labs cannot be scheduled during institutional lunch break (1:00 PM – 2:00 PM).';
+    } else {
+      reason = 'A lab session requires 3 consecutive available periods within a single morning or afternoon session.';
+    }
+
     throw new Error(
-      `A 3-slot Lab must begin at Period 1 (9:00 AM), Period 2 (10:00 AM), or Period 5 (2:00 PM) to occupy 3 consecutive periods.`
+      `Cannot schedule 3-period lab starting at ${startSlotId.toUpperCase()}: ${reason} Valid starting slots are Period 1 (9:00 AM – 11:50 AM), Period 2 (10:00 AM – 12:50 PM), or Period 5 (2:00 PM – 4:50 PM).`
     );
   }
 
+  const consecutiveSlots = blockConfig.slotIds;
   const path = `${COLLECTION}/${sectionId}`;
   try {
     const docRef = doc(db, COLLECTION, sectionId);
@@ -374,8 +434,9 @@ export async function assignLabTimetableSlots(
     for (const sid of consecutiveSlots) {
       const existing = schedule[day]?.[sid];
       if (existing && existing.subjectId !== cell.subjectId) {
+        const slotLabel = DEFAULT_TIMETABLE_SLOTS.find(s => s.id === sid)?.label || sid.toUpperCase();
         throw new Error(
-          `Slot ${sid.toUpperCase()} on ${day} is already occupied by ${existing.subjectCode} (${existing.subjectName}). Clear it first.`
+          `Conflict: Slot ${slotLabel} (${sid.toUpperCase()}) on ${day} is already occupied by ${existing.subjectCode} (${existing.subjectName}). Clear conflicting periods first or select another time slot.`
         );
       }
     }
@@ -383,7 +444,7 @@ export async function assignLabTimetableSlots(
     // Generate unique group ID linking the 3 consecutive slots
     const labGroupId = `lab_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
 
-    // Populate all 3 slots
+    // Populate all 3 slots with consistent metadata
     consecutiveSlots.forEach((sid, idx) => {
       schedule[day]![sid] = {
         ...cell,
@@ -391,7 +452,12 @@ export async function assignLabTimetableSlots(
         isLabSession: true,
         labGroupId,
         labSlotIndex: idx,
-        labDurationSlots: 3
+        labDurationSlots: 3,
+        occupiedSlotIds: consecutiveSlots,
+        occupiedPeriods: blockConfig.periods,
+        startTime: blockConfig.startTime,
+        endTime: blockConfig.endTime,
+        timeRange: blockConfig.timeRange
       };
     });
 

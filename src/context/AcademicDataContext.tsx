@@ -3,9 +3,12 @@ import { useAuth } from './AuthContext';
 import {
   Subject,
   SyllabusUnit,
+  SyllabusMetadata,
+  TopicCoverageStatus,
   DepartmentInfo,
   AttendanceSession,
   StudentSubjectAttendance,
+  PersonalAttendanceRecord,
   AssessmentRecord,
   StudentSubjectMarks,
   WorkloadItem,
@@ -21,9 +24,15 @@ import {
   MentorFollowUpStatus,
   StudentMentorshipProfile,
   AppNotification,
-  QueryReply
+  QueryReply,
+  AccreditationCycle,
+  InternalAudit,
+  AccreditationCriterion,
+  CorrectiveAction,
+  AccreditationEvidence
 } from '../types';
 import { canUserAccessQuery, assertQueryAccessAuthorized } from '../lib/queryPrivacy';
+import { assertValidPhoneNumber } from '../lib/phoneValidation';
 import {
   ClassTimetable,
   TimetableDay,
@@ -37,6 +46,7 @@ import {
   createNotification as firestoreCreateNotification,
   markNotificationAsRead as firestoreMarkNotificationAsRead,
   markAllNotificationsAsRead as firestoreMarkAllNotificationsAsRead,
+  markNotificationsAsRead as firestoreMarkNotificationsAsRead,
   deleteNotification as firestoreDeleteNotification,
   clearAllNotifications as firestoreClearAllNotifications
 } from '../services/firestore';
@@ -51,6 +61,8 @@ import {
   subscribeSubjects,
   subscribeAttendanceSessions,
   subscribeStudentAttendanceSummaries,
+  subscribePersonalAttendanceSummaries,
+  subscribePersonalAttendanceRecords,
   subscribeAssessments,
   subscribeStudentMarks,
   subscribeWorkloads,
@@ -103,10 +115,28 @@ import {
   deleteMentorNote as firestoreDeleteMentorNote,
   updateMentorFollowUpStatus as firestoreUpdateMentorFollowUpStatus,
   assignStudentMentor as firestoreAssignStudentMentor,
-  saveStudentMentorshipProfile as firestoreSaveStudentMentorshipProfile
+  saveStudentMentorshipProfile as firestoreSaveStudentMentorshipProfile,
+  subscribeAccreditationCycles,
+  createAccreditationCycle as firestoreCreateAccreditationCycle,
+  updateAccreditationCycle as firestoreUpdateAccreditationCycle,
+  deleteAccreditationCycle as firestoreDeleteAccreditationCycle,
+  updateCriterionInCycle as firestoreUpdateCriterionInCycle,
+  addEvidenceToCriterion as firestoreAddEvidenceToCriterion,
+  removeEvidenceFromCriterion as firestoreRemoveEvidenceFromCriterion,
+  verifyCriterionEvidence as firestoreVerifyCriterionEvidence,
+  subscribeInternalAudits,
+  createInternalAudit as firestoreCreateInternalAudit,
+  updateInternalAudit as firestoreUpdateInternalAudit,
+  deleteInternalAudit as firestoreDeleteInternalAudit,
+  addCorrectiveActionToAudit as firestoreAddCorrectiveActionToAudit,
+  updateCorrectiveActionInAudit as firestoreUpdateCorrectiveActionInAudit,
+  addEvidenceToAudit as firestoreAddEvidenceToAudit
 } from '../services/firestore';
 import { testConnection } from '../lib/firebase';
-import { assertSubjectOperationAuthorized } from '../lib/subjectSecurity';
+import {
+  assertSubjectOperationAuthorized,
+  assertSubjectSectionOperationAuthorized
+} from '../lib/subjectSecurity';
 import {
   seedFirestoreDatabase,
   purgeDemoUsers as firestorePurgeDemoUsers,
@@ -114,6 +144,11 @@ import {
   DEMO_USER_DOC_IDS,
   DEMO_USER_EMAILS
 } from '../services/firestore/seed';
+import {
+  isAnnouncementRelevantForUser,
+  getReadCircularIds,
+  markAllCircularsRead
+} from '../lib/announcementUtils';
 
 export interface AcademicLoadingState {
   isInitialLoading: boolean;
@@ -138,6 +173,7 @@ export interface AcademicDataContextType {
   subjects: Subject[];
   attendanceSessions: AttendanceSession[];
   studentAttendance: StudentSubjectAttendance[];
+  personalAttendanceRecords: PersonalAttendanceRecord[];
   assessments: AssessmentRecord[];
   studentMarks: StudentSubjectMarks[];
   workloads: WorkloadItem[];
@@ -152,6 +188,7 @@ export interface AcademicDataContextType {
   mentorNotes: MentorNote[];
   timetables: ClassTimetable[];
   notifications: AppNotification[];
+  noticeNotifications: AppNotification[];
   unreadNotificationCount: number;
   isFirestoreReady: boolean;
   syncStatus: 'loading' | 'synced' | 'error';
@@ -163,9 +200,10 @@ export interface AcademicDataContextType {
   recordAssessmentMarks: (record: Omit<AssessmentRecord, 'id'>) => Promise<void>;
   saveSingleMark: (params: Omit<SaveSingleMarkParams, 'actorName' | 'actorRole'>) => Promise<void>;
   toggleSyllabusTopic: (subjectId: string, unitId: string, topicId: string, completed: boolean) => Promise<void>;
+  updateSyllabusTopicStatus: (subjectId: string, unitId: string, topicId: string, status: TopicCoverageStatus) => Promise<void>;
   createSubject: (subject: Subject) => Promise<Subject>;
   updateSubject: (subjectId: string, data: Partial<Subject>) => Promise<void>;
-  updateSubjectUnits: (subjectId: string, units: SyllabusUnit[]) => Promise<void>;
+  updateSubjectUnits: (subjectId: string, units: SyllabusUnit[], syllabusMetadata?: SyllabusMetadata) => Promise<void>;
   deleteSubject: (subjectId: string) => Promise<void>;
   updateTimetableSlot: (
     sectionId: string,
@@ -190,6 +228,7 @@ export interface AcademicDataContextType {
   updateQueryStatus: (queryId: string, status: 'open' | 'in_progress' | 'resolved', actorName?: string) => Promise<void>;
   markNotificationRead: (notificationId: string) => Promise<void>;
   markAllNotificationsRead: () => Promise<void>;
+  markNoticeNotificationsAsRead: (notificationIds?: string[]) => Promise<void>;
   deleteNotification: (notificationId: string) => Promise<void>;
   clearAllNotifications: () => Promise<void>;
   sendPrivateNotification: (params: Omit<AppNotification, 'id' | 'createdAt'>) => Promise<void>;
@@ -227,6 +266,26 @@ export interface AcademicDataContextType {
   purgeDemoUsers: () => Promise<void>;
   purgeAllDemoData: () => Promise<{ success: boolean; purgedTotal: number }>;
   assignFacultySubjects: (facultyUserId: string, subjectIds: string[]) => Promise<void>;
+  accreditationCycles: AccreditationCycle[];
+  internalAudits: InternalAudit[];
+  createAccreditationCycle: (cycle: Omit<AccreditationCycle, 'id' | 'createdAt'> & { id?: string }) => Promise<string>;
+  updateAccreditationCycle: (cycleId: string, data: Partial<AccreditationCycle>) => Promise<void>;
+  deleteAccreditationCycle: (cycleId: string) => Promise<void>;
+  updateCriterionInCycle: (cycleId: string, criterionId: string, update: Partial<AccreditationCriterion>) => Promise<void>;
+  addEvidenceToCriterion: (cycleId: string, criterionId: string, evidence: AccreditationEvidence) => Promise<void>;
+  removeEvidenceFromCriterion: (cycleId: string, criterionId: string, evidenceId: string) => Promise<void>;
+  verifyCriterionEvidence: (
+    cycleId: string,
+    criterionId: string,
+    evidenceId: string,
+    verifierData: { status: 'verified' | 'rejected'; verifierId: string; verifierName: string; remarks?: string }
+  ) => Promise<void>;
+  createInternalAudit: (audit: Omit<InternalAudit, 'id' | 'createdAt'> & { id?: string }) => Promise<string>;
+  updateInternalAudit: (auditId: string, data: Partial<InternalAudit>) => Promise<void>;
+  deleteInternalAudit: (auditId: string) => Promise<void>;
+  addCorrectiveActionToAudit: (auditId: string, action: CorrectiveAction) => Promise<void>;
+  updateCorrectiveActionInAudit: (auditId: string, actionId: string, update: Partial<CorrectiveAction>) => Promise<void>;
+  addEvidenceToAudit: (auditId: string, evidence: AccreditationEvidence, actionId?: string) => Promise<void>;
 }
 
 const AcademicDataContext = createContext<AcademicDataContextType | undefined>(undefined);
@@ -238,6 +297,7 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [attendanceSessions, setAttendanceSessions] = useState<AttendanceSession[]>([]);
   const [studentAttendance, setStudentAttendance] = useState<StudentSubjectAttendance[]>([]);
+  const [personalAttendanceRecords, setPersonalAttendanceRecords] = useState<PersonalAttendanceRecord[]>([]);
   const [assessments, setAssessments] = useState<AssessmentRecord[]>([]);
   const [studentMarks, setStudentMarks] = useState<StudentSubjectMarks[]>([]);
   const [workloads, setWorkloads] = useState<WorkloadItem[]>([]);
@@ -252,10 +312,21 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const [mentorNotes, setMentorNotes] = useState<MentorNote[]>([]);
   const [timetables, setTimetables] = useState<ClassTimetable[]>([]);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [accreditationCycles, setAccreditationCycles] = useState<AccreditationCycle[]>([]);
+  const [internalAudits, setInternalAudits] = useState<InternalAudit[]>([]);
+
+  // Filter notifications: strictly exclude queries, include only notices, circulars, and institutional alerts
+  const noticeNotifications = useMemo(() => {
+    return notifications.filter((n) => {
+      // Strictly exclude academic queries from bell notifications
+      if (n.relatedEntity === 'query' || n.linkTab === 'queries') return false;
+      return true;
+    });
+  }, [notifications]);
 
   const unreadNotificationCount = useMemo(() => {
-    return notifications.filter((n) => !n.isRead).length;
-  }, [notifications]);
+    return noticeNotifications.filter((n) => !n.isRead).length;
+  }, [noticeNotifications]);
 
   const [isFirestoreReady, setIsFirestoreReady] = useState(false);
   const [syncStatus, setSyncStatus] = useState<'loading' | 'synced' | 'error'>('loading');
@@ -307,6 +378,11 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
         workloads: true,
         innovation: true
       });
+      // WIPE STATE ON LOGOUT / UNAUTHORIZED TO PREVENT CACHE LEAKAGE
+      setAttendanceSessions([]);
+      setStudentAttendance([]);
+      setPersonalAttendanceRecords([]);
+      setStudentMarks([]);
       return;
     }
 
@@ -398,17 +474,41 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
           },
           handlePrimarySubError('subjects')
         ),
-        subscribeAttendanceSessions(
-          (data) => {
-            setAttendanceSessions(data || []);
-            markPrimaryLoaded('attendance');
-          },
-          handlePrimarySubError('attendance')
-        ),
-        subscribeStudentAttendanceSummaries(
-          (data) => setStudentAttendance(data || []),
-          handlePrimarySubError('attendance')
-        ),
+        // Role-Scoped Attendance Subscriptions:
+        // Real students subscribe strictly to their personal summaries and lecture logs (no class session rosters)
+        ...(actualRole === 'student' && currentUser?.id
+          ? [
+              subscribePersonalAttendanceSummaries(
+                currentUser.id,
+                currentUser.regId,
+                (data) => {
+                  setStudentAttendance(data || []);
+                  markPrimaryLoaded('attendance');
+                },
+                handlePrimarySubError('attendance')
+              ),
+              subscribePersonalAttendanceRecords(
+                currentUser.id,
+                currentUser.regId,
+                (data) => {
+                  setPersonalAttendanceRecords(data || []);
+                },
+                (err) => console.warn('[PersonalAttendanceRecords] Subscription notice:', err.message)
+              )
+            ]
+          : [
+              subscribeAttendanceSessions(
+                (data) => {
+                  setAttendanceSessions(data || []);
+                  markPrimaryLoaded('attendance');
+                },
+                handlePrimarySubError('attendance')
+              ),
+              subscribeStudentAttendanceSummaries(
+                (data) => setStudentAttendance(data || []),
+                handlePrimarySubError('attendance')
+              )
+            ]),
         subscribeStudentMarks(
           (data) => {
             setStudentMarks(data || []);
@@ -480,6 +580,14 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
           subscribeAllTimetables(
             (data) => setTimetables(data || []),
             (err) => console.warn('timetables sub notice:', err.message)
+          ),
+          subscribeAccreditationCycles(
+            (data) => setAccreditationCycles(data || []),
+            (err) => console.warn('accreditationCycles sub notice:', err.message)
+          ),
+          subscribeInternalAudits(
+            (data) => setInternalAudits(data || []),
+            (err) => console.warn('internalAudits sub notice:', err.message)
           )
         );
       } catch (secondaryErr) {
@@ -507,7 +615,7 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
         } catch (_) {}
       });
     };
-  }, [authState, firebaseUser?.uid]);
+  }, [authState, firebaseUser?.uid, actualRole, currentUser?.id]);
 
   // Strict User-Scoped Query and Private Notification Subscriptions
   // Wipes stale data immediately on user/role switch and subscribes only to authorized queries and private notifications
@@ -593,23 +701,81 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
     };
   }, [authState, currentUser?.id, currentUser?.departmentCode, currentRole, actualRole]);
 
+  // Synchronize relevant circulars to Firestore notifications for the logged-in user
+  // Ensures unread badge accurately reflects real database state for notices & circulars
+  useEffect(() => {
+    if (authState !== 'AUTHORIZED' || !currentUser?.id || announcements.length === 0) return;
+
+    const existingNotifEntityIds = new Set(
+      notifications.filter(n => n.relatedEntity === 'announcement' && n.relatedEntityId).map(n => n.relatedEntityId)
+    );
+    const readCircularIds = getReadCircularIds(currentUser.id);
+
+    const relevantCirculars = announcements.filter(anc => {
+      // Don't notify author for their own circular
+      if (anc.authorId && anc.authorId === currentUser.id) return false;
+      if (anc.authorName && currentUser.name && anc.authorName.trim().toLowerCase() === currentUser.name.trim().toLowerCase()) return false;
+      return isAnnouncementRelevantForUser(anc, currentUser, currentRole);
+    });
+
+    relevantCirculars.forEach(anc => {
+      // If notification already exists for this announcement, do not duplicate
+      if (existingNotifEntityIds.has(anc.id)) return;
+
+      const notifId = `notif-anc-${anc.id}-${currentUser.id}`;
+      const isAlreadyRead = readCircularIds.has(anc.id);
+      const priority = anc.priority || (anc.category === 'urgent' ? 'urgent' : (anc.category === 'exam' ? 'high' : 'normal'));
+      const notifType = anc.category === 'urgent' ? 'alert' : 'info';
+
+      firestoreCreateNotification({
+        id: notifId,
+        recipientUserId: currentUser.id,
+        senderUserId: anc.authorId || '',
+        senderName: anc.authorName,
+        title: anc.category === 'urgent' ? `🚨 URGENT: ${anc.title}` : anc.title,
+        message: `${anc.content.slice(0, 140)}${anc.content.length > 140 ? '...' : ''}`,
+        type: notifType,
+        priority,
+        linkTab: 'announcements',
+        relatedEntity: 'announcement',
+        relatedEntityId: anc.id,
+        department: anc.department || 'All Departments',
+        category: anc.category,
+        attachmentName: anc.attachmentName,
+        attachmentUrl: anc.attachmentUrl,
+        validUntil: anc.validUntil || anc.deadline,
+        isRead: isAlreadyRead
+      }).catch(err => console.warn('[syncCircularNotifications] Notice:', err));
+    });
+  }, [authState, currentUser?.id, currentRole, announcements.length, notifications.length]);
+
   // 1. Real-time Attendance Marking
   const markAttendance = async (sessionData: Omit<AttendanceSession, 'id'>, existingSessionId?: string) => {
     // SECURITY ENFORCEMENT: Verify Role + Department + Assigned Subject authorization
     assertSubjectOperationAuthorized(currentUser, currentRole, sessionData.subjectId, subjects, 'Mark Attendance');
 
-    // Check if an existing session exists with the exact same subject, date, slot, and section
+    // Prevent duplicate attendance submissions for the same class, subject, date, and slot
+    const normSection = (sec?: string) => (sec || '').replace(/^Section\s+/i, '').trim().toUpperCase();
+    if (!existingSessionId) {
+      const duplicateSession = attendanceSessions.find(
+        s =>
+          (s.subjectId === sessionData.subjectId || s.subjectCode === sessionData.subjectCode) &&
+          s.date === sessionData.date &&
+          s.slot === sessionData.slot &&
+          normSection(s.section) === normSection(sessionData.section)
+      );
+      if (duplicateSession) {
+        throw new Error(
+          `Attendance has already been recorded for ${sessionData.subjectCode} (${sessionData.section}) on ${sessionData.date} for slot "${sessionData.slot}". To modify an existing session, edit it from Attendance History.`
+        );
+      }
+    }
+
     const matchingExistingSession = existingSessionId
       ? attendanceSessions.find(s => s.id === existingSessionId)
-      : attendanceSessions.find(
-          s =>
-            s.subjectId === sessionData.subjectId &&
-            s.date === sessionData.date &&
-            s.slot === sessionData.slot &&
-            s.section === sessionData.section
-        );
+      : null;
 
-    const sessionId = matchingExistingSession?.id || existingSessionId || `att-sess-${Date.now()}`;
+    const sessionId = existingSessionId || `att-sess-${Date.now()}`;
 
     const sessionToSave: AttendanceSession = {
       ...sessionData,
@@ -791,8 +957,15 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
   // 2. Real-time Assessment Marks Entry (Minor 1, Minor 2, Mid Sem, End Sem)
   const recordAssessmentMarks = async (recordData: Omit<AssessmentRecord, 'id'>) => {
-    // SECURITY ENFORCEMENT: Verify Role + Department + Assigned Subject authorization
-    assertSubjectOperationAuthorized(currentUser, currentRole, recordData.subjectId, subjects, 'Record Assessment Marks');
+    // SECURITY ENFORCEMENT: Verify Role + Department + Assigned Subject + Authorized Section authorization
+    assertSubjectSectionOperationAuthorized(
+      currentUser,
+      currentRole,
+      recordData.subjectId || recordData.subjectCode,
+      recordData.section,
+      subjects,
+      'Record Assessment Marks'
+    );
 
     const newRecord: AssessmentRecord = {
       ...recordData,
@@ -870,8 +1043,15 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
   };
 
   const saveSingleMark = async (params: Omit<SaveSingleMarkParams, 'actorName' | 'actorRole'>) => {
-    // SECURITY ENFORCEMENT: Verify Role + Department + Assigned Subject authorization
-    assertSubjectOperationAuthorized(currentUser, currentRole, params.subjectId, subjects, 'Save Single Mark');
+    // SECURITY ENFORCEMENT: Verify Role + Department + Assigned Subject + Authorized Section authorization
+    assertSubjectSectionOperationAuthorized(
+      currentUser,
+      currentRole,
+      params.subjectId || params.subjectCode,
+      params.section,
+      subjects,
+      'Save Single Mark'
+    );
 
     const fieldKey = getAssessmentFieldKey(params.assessmentType);
 
@@ -936,16 +1116,19 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
     });
   };
 
-  // 3. Syllabus Topic completion toggle
-  const toggleSyllabusTopic = async (
+  // 3. Syllabus Topic completion & 3-state status updates
+  const updateSyllabusTopicStatus = async (
     subjectId: string,
     unitId: string,
     topicId: string,
-    completed: boolean
+    topicStatus: TopicCoverageStatus
   ) => {
     // SECURITY ENFORCEMENT: Verify Role + Department + Assigned Subject authorization
-    assertSubjectOperationAuthorized(currentUser, currentRole, subjectId, subjects, 'Toggle Syllabus Topic');
+    const effectiveRole = actualRole || currentRole;
+    assertSubjectOperationAuthorized(currentUser, effectiveRole, subjectId, subjects, 'Update Syllabus Topic Status');
 
+    const isCompleted = topicStatus === 'completed';
+    const previousSubjects = subjects;
     let updatedSubject: Subject | undefined;
 
     setSubjects(prev =>
@@ -959,16 +1142,17 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
             if (topic.id !== topicId) return topic;
             return {
               ...topic,
-              completed,
-              completionDate: completed ? new Date().toISOString().split('T')[0] : undefined
+              status: topicStatus,
+              completed: isCompleted,
+              completionDate: isCompleted ? new Date().toISOString().split('T')[0] : undefined
             };
           });
 
           const completedTopicsCount = updatedTopics.filter(t => t.completed).length;
-          const allCompleted = completedTopicsCount === updatedTopics.length;
+          const allCompleted = updatedTopics.length > 0 && completedTopicsCount === updatedTopics.length;
           const completedHours = updatedTopics
             .filter(t => t.completed)
-            .reduce((sum, t) => sum + t.hours, 0);
+            .reduce((sum, t) => sum + (t.hours || 1), 0);
 
           return {
             ...unit,
@@ -979,7 +1163,8 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
         });
 
         const totalHoursConducted = updatedUnits.reduce((acc, u) => acc + u.completedHours, 0);
-        const completionRate = (totalHoursConducted / sub.totalHoursPlanned) * 100;
+        const planned = sub.totalHoursPlanned || 45;
+        const completionRate = planned > 0 ? (totalHoursConducted / planned) * 100 : 0;
         const status: Subject['status'] =
           completionRate >= 100 ? 'completed' : completionRate >= 65 ? 'on_track' : 'behind_schedule';
 
@@ -1001,15 +1186,36 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
           subjectId,
           updatedSubject.units,
           updatedSubject.hoursConducted,
-          updatedSubject.status
+          updatedSubject.status,
+          currentUser?.name || 'Course Faculty'
         );
       } catch (e) {
         console.error('Error updating syllabus in Firestore:', e);
+        setSubjects(previousSubjects);
+        throw e;
       }
     }
   };
 
+  const toggleSyllabusTopic = async (
+    subjectId: string,
+    unitId: string,
+    topicId: string,
+    completed: boolean
+  ) => {
+    await updateSyllabusTopicStatus(
+      subjectId,
+      unitId,
+      topicId,
+      completed ? 'completed' : 'not_started'
+    );
+  };
+
   const createSubject = async (subjectData: Subject): Promise<Subject> => {
+    const effectiveRole = actualRole || currentRole;
+    if (effectiveRole !== 'admin' && effectiveRole !== 'hod') {
+      throw new Error('Access Denied: Only Administrator and Head of Department are authorized to create course subjects.');
+    }
     setSubjects(prev => [...prev, subjectData]);
     try {
       await firestoreCreateSubject(subjectData);
@@ -1021,7 +1227,8 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
   const updateSubject = async (subjectId: string, data: Partial<Subject>): Promise<void> => {
     // SECURITY ENFORCEMENT: Verify Role + Department + Assigned Subject authorization
-    assertSubjectOperationAuthorized(currentUser, currentRole, subjectId, subjects, 'Update Subject');
+    const effectiveRole = actualRole || currentRole;
+    assertSubjectOperationAuthorized(currentUser, effectiveRole, subjectId, subjects, 'Update Subject');
 
     let updatedSub: Subject | undefined;
     setSubjects(prev =>
@@ -1040,23 +1247,49 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   };
 
-  const updateSubjectUnits = async (subjectId: string, units: SyllabusUnit[]): Promise<void> => {
+  const updateSubjectUnits = async (
+    subjectId: string,
+    units: SyllabusUnit[],
+    syllabusMetadata?: SyllabusMetadata
+  ): Promise<void> => {
     // SECURITY ENFORCEMENT: Verify Role + Department + Assigned Subject authorization
-    assertSubjectOperationAuthorized(currentUser, currentRole, subjectId, subjects, 'Update Subject Units');
+    const effectiveRole = actualRole || currentRole;
+    assertSubjectOperationAuthorized(currentUser, effectiveRole, subjectId, subjects, 'Update Subject Units');
 
+    const previousSubjects = subjects;
     let updatedSubject: Subject | undefined;
     setSubjects(prev =>
       prev.map(sub => {
         if (sub.id !== subjectId) return sub;
 
-        const totalCompletedHours = units.reduce(
-          (sum: number, u: SyllabusUnit) =>
-            sum + (u.topics ? u.topics.filter(t => t.completed).reduce((ts: number, t) => ts + (t.hours || 1), 0) : 0),
+        const normalizedUnits = units.map(u => {
+          const topics = (u.topics || []).map(t => {
+            const topicStatus: TopicCoverageStatus = t.status || (t.completed ? 'completed' : 'not_started');
+            const isCompleted = topicStatus === 'completed';
+            return {
+              ...t,
+              status: topicStatus,
+              completed: isCompleted,
+              hours: Math.max(1, Number(t.hours) || 1)
+            };
+          });
+          const plannedHours = topics.reduce((sum, t) => sum + t.hours, 0) || u.plannedHours || 0;
+          const completedHours = topics.filter(t => t.completed).reduce((sum, t) => sum + t.hours, 0);
+          return {
+            ...u,
+            topics,
+            plannedHours,
+            completedHours,
+            isCompleted: topics.length > 0 && topics.every(t => t.completed)
+          };
+        });
+
+        const totalCompletedHours = normalizedUnits.reduce(
+          (sum: number, u: SyllabusUnit) => sum + u.completedHours,
           0
         );
-        const totalPlannedHours = units.reduce(
-          (sum: number, u: SyllabusUnit) =>
-            sum + (u.topics ? u.topics.reduce((ts: number, t) => ts + (t.hours || 1), 0) : 0),
+        const totalPlannedHours = normalizedUnits.reduce(
+          (sum: number, u: SyllabusUnit) => sum + u.plannedHours,
           0
         ) || sub.totalHoursPlanned || 45;
 
@@ -1066,9 +1299,10 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
         const result: Subject = {
           ...sub,
-          units,
+          units: normalizedUnits,
           hoursConducted: totalCompletedHours,
           totalHoursPlanned: totalPlannedHours,
+          ...(syllabusMetadata ? { syllabusMetadata } : {}),
           status
         };
         updatedSubject = result;
@@ -1082,17 +1316,25 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
           subjectId,
           updatedSubject.units,
           updatedSubject.hoursConducted,
-          updatedSubject.status
+          updatedSubject.status,
+          currentUser?.name || 'Course Faculty',
+          {
+            totalHoursPlanned: updatedSubject.totalHoursPlanned,
+            ...(syllabusMetadata ? { syllabusMetadata } : {})
+          }
         );
       } catch (e) {
         console.error('Error updating subject units in Firestore:', e);
+        setSubjects(previousSubjects);
+        throw e;
       }
     }
   };
 
   const deleteSubject = async (subjectId: string): Promise<void> => {
+    const effectiveRole = actualRole || currentRole;
     // Only Admin and Department HOD can delete curriculum subjects
-    if (currentRole !== 'admin' && currentRole !== 'hod') {
+    if (effectiveRole !== 'admin' && effectiveRole !== 'hod') {
       throw new Error('Access Denied: Only Administrator and Head of Department are authorized to delete subjects.');
     }
 
@@ -1101,7 +1343,7 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
       throw new Error(`Subject with ID '${subjectId}' was not found.`);
     }
 
-    if (currentRole === 'hod') {
+    if (effectiveRole === 'hod') {
       const hodDeptCode = (currentUser?.departmentCode || '').toUpperCase().trim();
       const hodDeptName = (currentUser?.department || '').toLowerCase().trim();
       const subDeptCode = (targetSubject.departmentCode || '').toUpperCase().trim();
@@ -1471,6 +1713,31 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   };
 
+  const markNoticeNotificationsAsRead = async (specificIds?: string[]) => {
+    const unreadNoticeList = noticeNotifications.filter(n => !n.isRead);
+    const idsToMark = specificIds && specificIds.length > 0 ? specificIds : unreadNoticeList.map(n => n.id);
+    if (idsToMark.length === 0) return;
+
+    // Immediately update local state so red badge clears instantly
+    setNotifications(prev =>
+      prev.map(n => idsToMark.includes(n.id) ? { ...n, isRead: true } : n)
+    );
+
+    // Also mark in localStorage for any circular list sync
+    const relatedAncIds = unreadNoticeList
+      .filter(n => idsToMark.includes(n.id) && n.relatedEntityId)
+      .map(n => n.relatedEntityId as string);
+    if (currentUser?.id && relatedAncIds.length > 0) {
+      markAllCircularsRead(currentUser.id, relatedAncIds);
+    }
+
+    try {
+      await firestoreMarkNotificationsAsRead(idsToMark);
+    } catch (err) {
+      console.warn('[markNoticeNotificationsAsRead] Notice:', err);
+    }
+  };
+
   const deleteNotification = async (notificationId: string) => {
     setNotifications(prev => prev.filter(n => n.id !== notificationId));
     try {
@@ -1555,45 +1822,54 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
     try {
       await firestoreCreateAnnouncement(newAnc);
 
-      // If urgent circular, broadcast high-priority notification to all target audience accounts (excluding the author)
-      if (newAnc.category === 'urgent') {
-        const targetUsers = users.filter(u => {
-          // Never notify the author in their own account
-          if (currentUser && u.id === currentUser.id) return false;
-          if (newAnc.authorId && u.id === newAnc.authorId) return false;
-          if (newAnc.authorName && u.name && u.name.trim().toLowerCase() === newAnc.authorName.trim().toLowerCase()) return false;
+      // Broadcast notifications to all target audience accounts (excluding the author)
+      const targetUsers = users.filter(u => {
+        // Never notify the author in their own account
+        if (currentUser && u.id === currentUser.id) return false;
+        if (newAnc.authorId && u.id === newAnc.authorId) return false;
+        if (newAnc.authorName && u.name && u.name.trim().toLowerCase() === newAnc.authorName.trim().toLowerCase()) return false;
 
-          // Audience check
-          if (newAnc.targetAudience && newAnc.targetAudience !== 'all') {
-            if (newAnc.targetAudience === 'faculty' && u.role !== 'faculty' && u.role !== 'hod') return false;
-            if (newAnc.targetAudience === 'students' && u.role !== 'student') return false;
-            if (newAnc.targetAudience === 'lab' && u.role !== 'lab_assistant') return false;
-          }
+        // Audience check
+        if (newAnc.targetAudience && newAnc.targetAudience !== 'all') {
+          if (newAnc.targetAudience === 'faculty' && u.role !== 'faculty' && u.role !== 'hod') return false;
+          if (newAnc.targetAudience === 'students' && u.role !== 'student') return false;
+          if (newAnc.targetAudience === 'lab' && u.role !== 'lab_assistant') return false;
+        }
 
-          // Department check
-          if (newAnc.department && newAnc.department !== 'All Departments') {
-            const uDept = (u.departmentCode || u.department || '').trim().toUpperCase();
-            const ancDept = newAnc.department.trim().toUpperCase();
-            if (uDept !== ancDept && !uDept.includes(ancDept)) return false;
-          }
+        // Department check
+        if (newAnc.department && newAnc.department !== 'All Departments') {
+          const uDept = (u.departmentCode || u.department || '').trim().toUpperCase();
+          const ancDept = newAnc.department.trim().toUpperCase();
+          if (uDept !== ancDept && !uDept.includes(ancDept) && !ancDept.includes(uDept)) return false;
+        }
 
-          return true;
-        });
+        return true;
+      });
 
-        targetUsers.forEach(u => {
-          firestoreCreateNotification({
-            recipientUserId: u.id,
-            senderUserId: currentUser?.id || newAnc.authorId || '',
-            senderName: newAnc.authorName,
-            title: `🚨 URGENT CIRCULAR: ${newAnc.title}`,
-            message: `${newAnc.content.slice(0, 110)}${newAnc.content.length > 110 ? '...' : ''}`,
-            type: 'alert',
-            linkTab: 'announcements',
-            relatedEntity: 'announcement',
-            relatedEntityId: newAnc.id
-          }).catch(err => console.warn('[createAnnouncement] Urgent notification broadcast notice:', err));
-        });
-      }
+      const priority = newAnc.category === 'urgent' ? 'urgent' : (newAnc.category === 'exam' ? 'high' : 'normal');
+      const notifType = newAnc.category === 'urgent' ? 'alert' : 'info';
+
+      targetUsers.forEach(u => {
+        firestoreCreateNotification({
+          id: `notif-anc-${newAnc.id}-${u.id}`,
+          recipientUserId: u.id,
+          senderUserId: currentUser?.id || newAnc.authorId || '',
+          senderName: newAnc.authorName,
+          title: newAnc.category === 'urgent' ? `🚨 URGENT: ${newAnc.title}` : newAnc.title,
+          message: `${newAnc.content.slice(0, 140)}${newAnc.content.length > 140 ? '...' : ''}`,
+          type: notifType,
+          priority,
+          linkTab: 'announcements',
+          relatedEntity: 'announcement',
+          relatedEntityId: newAnc.id,
+          department: newAnc.department || 'All Departments',
+          category: newAnc.category,
+          attachmentName: newAnc.attachmentName,
+          attachmentUrl: newAnc.attachmentUrl,
+          validUntil: newAnc.validUntil || newAnc.deadline,
+          isRead: false
+        }).catch(err => console.warn('[createAnnouncement] Notification broadcast notice:', err));
+      });
     } catch (e) {
       console.error('Error creating announcement in Firestore:', e);
     }
@@ -1617,8 +1893,55 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   };
 
+  // Sync existing circulars to private notifications in Firestore for logged in user
+  useEffect(() => {
+    if (!currentUser?.id || announcements.length === 0 || !isFirestoreReady) return;
+
+    const readIds = getReadCircularIds(currentUser.id);
+    const existingNotifIds = new Set(notifications.map(n => n.id));
+    const existingEntityIds = new Set(notifications.map(n => n.relatedEntityId).filter(Boolean));
+
+    announcements.forEach(anc => {
+      // Don't notify the author
+      if (anc.authorId === currentUser.id) return;
+      if (anc.authorName && currentUser.name && anc.authorName.trim().toLowerCase() === currentUser.name.trim().toLowerCase()) return;
+
+      // Relevance check (Role, Audience & Department isolation)
+      if (!isAnnouncementRelevantForUser(anc, currentUser, currentRole)) return;
+
+      const notifId = `notif-anc-${anc.id}-${currentUser.id}`;
+      if (existingNotifIds.has(notifId) || existingEntityIds.has(anc.id)) return;
+
+      const isRead = readIds.has(anc.id);
+      const priority = anc.category === 'urgent' ? 'urgent' : (anc.category === 'exam' ? 'high' : 'normal');
+
+      firestoreCreateNotification({
+        id: notifId,
+        recipientUserId: currentUser.id,
+        senderUserId: anc.authorId || '',
+        senderName: anc.authorName,
+        title: anc.category === 'urgent' ? `🚨 URGENT: ${anc.title}` : anc.title,
+        message: `${anc.content.slice(0, 140)}${anc.content.length > 140 ? '...' : ''}`,
+        type: anc.category === 'urgent' ? 'alert' : 'info',
+        priority,
+        linkTab: 'announcements',
+        relatedEntity: 'announcement',
+        relatedEntityId: anc.id,
+        department: anc.department || 'All Departments',
+        category: anc.category,
+        attachmentName: anc.attachmentName,
+        attachmentUrl: anc.attachmentUrl,
+        validUntil: anc.validUntil || anc.deadline,
+        isRead
+      }).catch(err => console.warn('[syncAnnouncementsNotifs] Notice:', err));
+    });
+  }, [currentUser?.id, currentRole, announcements, notifications, isFirestoreReady]);
+
   // 7. Departments CRUD
   const createDepartment = async (deptData: Omit<DepartmentInfo, 'id'> & { id?: string }): Promise<DepartmentInfo> => {
+    if (deptData.phone !== undefined && deptData.phone !== '') {
+      assertValidPhoneNumber(deptData.phone, 'Phone number', false);
+    }
     const tempId = deptData.id || `dept-${deptData.code.toLowerCase().replace(/[^a-z0-9]/g, '') || Date.now()}`;
     const newDept: DepartmentInfo = {
       id: tempId,
@@ -1651,6 +1974,9 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
   };
 
   const updateDepartment = async (deptId: string, data: Partial<DepartmentInfo>) => {
+    if (data.phone !== undefined && data.phone !== '') {
+      assertValidPhoneNumber(data.phone, 'Phone number', false);
+    }
     setDepartments(prev => prev.map(d => (d.id === deptId ? { ...d, ...data } : d)));
     try {
       await firestoreUpdateDepartment(deptId, data);
@@ -1771,6 +2097,9 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
   // 9. Add user
   const addNewUser = async (userData: Omit<UserProfile, 'id'>) => {
+    if (userData.phone) {
+      assertValidPhoneNumber(userData.phone, 'Phone number', true);
+    }
     const newUser: UserProfile = {
       ...userData,
       id: `u-${Date.now()}`
@@ -1996,6 +2325,17 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
   };
 
   const deleteAssessmentRecord = async (assessmentId: string) => {
+    const targetRecord = assessments.find(a => a.id === assessmentId);
+    if (targetRecord) {
+      assertSubjectSectionOperationAuthorized(
+        currentUser,
+        currentRole,
+        targetRecord.subjectId || targetRecord.subjectCode,
+        targetRecord.section,
+        subjects,
+        'Delete Assessment Record'
+      );
+    }
     try {
       await firestoreDeleteAssessmentRecord(assessmentId);
       setAssessments(prev => prev.filter(a => a.id !== assessmentId));
@@ -2060,6 +2400,277 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   };
 
+  // 7. Accreditation Cycles
+  const createAccreditationCycle = async (cycleData: Omit<AccreditationCycle, 'id' | 'createdAt'> & { id?: string }) => {
+    const cycleId = cycleData.id || `acc-cycle-${Date.now()}`;
+    const newCycle: AccreditationCycle = {
+      ...cycleData,
+      id: cycleId,
+      createdAt: new Date().toISOString()
+    };
+    setAccreditationCycles(prev => [newCycle, ...prev]);
+    try {
+      await firestoreCreateAccreditationCycle(newCycle);
+      return cycleId;
+    } catch (e) {
+      console.error('Error creating accreditation cycle in Firestore:', e);
+      throw e;
+    }
+  };
+
+  const updateAccreditationCycle = async (cycleId: string, data: Partial<AccreditationCycle>) => {
+    setAccreditationCycles(prev => prev.map(c => c.id === cycleId ? { ...c, ...data } : c));
+    try {
+      await firestoreUpdateAccreditationCycle(cycleId, data);
+    } catch (e) {
+      console.error('Error updating accreditation cycle in Firestore:', e);
+      throw e;
+    }
+  };
+
+  const deleteAccreditationCycle = async (cycleId: string) => {
+    setAccreditationCycles(prev => prev.filter(c => c.id !== cycleId));
+    try {
+      await firestoreDeleteAccreditationCycle(cycleId);
+    } catch (e) {
+      console.error('Error deleting accreditation cycle in Firestore:', e);
+      throw e;
+    }
+  };
+
+  const updateCriterionInCycle = async (cycleId: string, criterionId: string, update: Partial<AccreditationCriterion>) => {
+    setAccreditationCycles(prev => prev.map(c => {
+      if (c.id === cycleId) {
+        return {
+          ...c,
+          criteria: c.criteria.map(crit => crit.id === criterionId ? { ...crit, ...update } : crit)
+        };
+      }
+      return c;
+    }));
+    try {
+      await firestoreUpdateCriterionInCycle(cycleId, criterionId, update);
+    } catch (e) {
+      console.error('Error updating criterion in Firestore:', e);
+      throw e;
+    }
+  };
+
+  const addEvidenceToCriterion = async (cycleId: string, criterionId: string, evidence: AccreditationEvidence) => {
+    setAccreditationCycles(prev => prev.map(c => {
+      if (c.id === cycleId) {
+        return {
+          ...c,
+          criteria: c.criteria.map(crit => {
+            if (crit.id === criterionId) {
+              const prevEv = crit.evidenceFiles || [];
+              return {
+                ...crit,
+                status: crit.status === 'pending' ? 'submitted' : crit.status,
+                evidenceFiles: [...prevEv.filter(e => e.id !== evidence.id), evidence]
+              };
+            }
+            return crit;
+          })
+        };
+      }
+      return c;
+    }));
+    try {
+      await firestoreAddEvidenceToCriterion(cycleId, criterionId, evidence);
+    } catch (e) {
+      console.error('Error adding evidence to criterion in Firestore:', e);
+      throw e;
+    }
+  };
+
+  const removeEvidenceFromCriterion = async (cycleId: string, criterionId: string, evidenceId: string) => {
+    setAccreditationCycles(prev => prev.map(c => {
+      if (c.id === cycleId) {
+        return {
+          ...c,
+          criteria: c.criteria.map(crit => {
+            if (crit.id === criterionId) {
+              return {
+                ...crit,
+                evidenceFiles: (crit.evidenceFiles || []).filter(e => e.id !== evidenceId)
+              };
+            }
+            return crit;
+          })
+        };
+      }
+      return c;
+    }));
+    try {
+      await firestoreRemoveEvidenceFromCriterion(cycleId, criterionId, evidenceId);
+    } catch (e) {
+      console.error('Error removing evidence in Firestore:', e);
+      throw e;
+    }
+  };
+
+  const verifyCriterionEvidence = async (
+    cycleId: string,
+    criterionId: string,
+    evidenceId: string,
+    verifierData: { status: 'verified' | 'rejected'; verifierId: string; verifierName: string; remarks?: string }
+  ) => {
+    setAccreditationCycles(prev => prev.map(c => {
+      if (c.id === cycleId) {
+        return {
+          ...c,
+          criteria: c.criteria.map(crit => {
+            if (crit.id === criterionId) {
+              const updatedEvidence = (crit.evidenceFiles || []).map(ev => {
+                if (ev.id === evidenceId) {
+                  return {
+                    ...ev,
+                    verificationStatus: verifierData.status,
+                    verifiedBy: verifierData.verifierId,
+                    verifiedByName: verifierData.verifierName,
+                    verifiedAt: new Date().toISOString(),
+                    verificationRemarks: verifierData.remarks
+                  };
+                }
+                return ev;
+              });
+              const allVerified = updatedEvidence.length > 0 && updatedEvidence.every(e => e.verificationStatus === 'verified');
+              return {
+                ...crit,
+                status: allVerified ? 'verified' : crit.status,
+                verifiedBy: allVerified ? verifierData.verifierName : crit.verifiedBy,
+                verifiedAt: allVerified ? new Date().toISOString() : crit.verifiedAt,
+                evidenceFiles: updatedEvidence
+              };
+            }
+            return crit;
+          })
+        };
+      }
+      return c;
+    }));
+    try {
+      await firestoreVerifyCriterionEvidence(cycleId, criterionId, evidenceId, verifierData);
+    } catch (e) {
+      console.error('Error verifying evidence in Firestore:', e);
+      throw e;
+    }
+  };
+
+  // 8. Internal Audits
+  const createInternalAudit = async (auditData: Omit<InternalAudit, 'id' | 'createdAt'> & { id?: string }) => {
+    const auditId = auditData.id || `audit-${Date.now()}`;
+    const newAudit: InternalAudit = {
+      ...auditData,
+      id: auditId,
+      createdAt: new Date().toISOString()
+    };
+    setInternalAudits(prev => [newAudit, ...prev]);
+    try {
+      await firestoreCreateInternalAudit(newAudit);
+      return auditId;
+    } catch (e) {
+      console.error('Error creating internal audit in Firestore:', e);
+      throw e;
+    }
+  };
+
+  const updateInternalAudit = async (auditId: string, data: Partial<InternalAudit>) => {
+    setInternalAudits(prev => prev.map(a => a.id === auditId ? { ...a, ...data } : a));
+    try {
+      await firestoreUpdateInternalAudit(auditId, data);
+    } catch (e) {
+      console.error('Error updating internal audit in Firestore:', e);
+      throw e;
+    }
+  };
+
+  const deleteInternalAudit = async (auditId: string) => {
+    setInternalAudits(prev => prev.filter(a => a.id !== auditId));
+    try {
+      await firestoreDeleteInternalAudit(auditId);
+    } catch (e) {
+      console.error('Error deleting internal audit in Firestore:', e);
+      throw e;
+    }
+  };
+
+  const addCorrectiveActionToAudit = async (auditId: string, action: CorrectiveAction) => {
+    setInternalAudits(prev => prev.map(a => {
+      if (a.id === auditId) {
+        return {
+          ...a,
+          correctiveActions: [...a.correctiveActions, action]
+        };
+      }
+      return a;
+    }));
+    try {
+      await firestoreAddCorrectiveActionToAudit(auditId, action);
+    } catch (e) {
+      console.error('Error adding corrective action in Firestore:', e);
+      throw e;
+    }
+  };
+
+  const updateCorrectiveActionInAudit = async (auditId: string, actionId: string, update: Partial<CorrectiveAction>) => {
+    setInternalAudits(prev => prev.map(a => {
+      if (a.id === auditId) {
+        const nextActions = a.correctiveActions.map(act => act.id === actionId ? { ...act, ...update } : act);
+        const allClosed = nextActions.length > 0 && nextActions.every(act => act.status === 'closed');
+        return {
+          ...a,
+          correctiveActions: nextActions,
+          status: allClosed ? 'completed' : a.status
+        };
+      }
+      return a;
+    }));
+    try {
+      await firestoreUpdateCorrectiveActionInAudit(auditId, actionId, update);
+    } catch (e) {
+      console.error('Error updating corrective action in Firestore:', e);
+      throw e;
+    }
+  };
+
+  const addEvidenceToAudit = async (auditId: string, evidence: AccreditationEvidence, actionId?: string) => {
+    setInternalAudits(prev => prev.map(a => {
+      if (a.id === auditId) {
+        if (actionId) {
+          return {
+            ...a,
+            correctiveActions: a.correctiveActions.map(act => {
+              if (act.id === actionId) {
+                const prevEv = act.evidenceFiles || [];
+                return {
+                  ...act,
+                  status: act.status === 'open' ? 'in_progress' : act.status,
+                  evidenceFiles: [...prevEv.filter(e => e.id !== evidence.id), evidence]
+                };
+              }
+              return act;
+            })
+          };
+        } else {
+          const prevEv = a.evidenceFiles || [];
+          return {
+            ...a,
+            evidenceFiles: [...prevEv.filter(e => e.id !== evidence.id), evidence]
+          };
+        }
+      }
+      return a;
+    }));
+    try {
+      await firestoreAddEvidenceToAudit(auditId, evidence, actionId);
+    } catch (e) {
+      console.error('Error adding evidence to audit in Firestore:', e);
+      throw e;
+    }
+  };
+
   return (
     <AcademicDataContext.Provider
       value={{
@@ -2068,6 +2679,7 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
         subjects,
         attendanceSessions,
         studentAttendance,
+        personalAttendanceRecords,
         assessments,
         studentMarks,
         workloads,
@@ -2082,6 +2694,7 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
         mentorNotes,
         timetables,
         notifications,
+        noticeNotifications,
         unreadNotificationCount,
         isFirestoreReady,
         syncStatus,
@@ -2090,6 +2703,7 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
         markAttendance,
         recordAssessmentMarks,
         toggleSyllabusTopic,
+        updateSyllabusTopicStatus,
         createSubject,
         updateSubject,
         updateSubjectUnits,
@@ -2101,6 +2715,7 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
         updateQueryStatus,
         markNotificationRead,
         markAllNotificationsRead,
+        markNoticeNotificationsAsRead,
         deleteNotification,
         clearAllNotifications,
         sendPrivateNotification,
@@ -2138,7 +2753,22 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
         saveStudentMentorshipProfile,
         purgeDemoUsers,
         purgeAllDemoData,
-        assignFacultySubjects
+        assignFacultySubjects,
+        accreditationCycles,
+        internalAudits,
+        createAccreditationCycle,
+        updateAccreditationCycle,
+        deleteAccreditationCycle,
+        updateCriterionInCycle,
+        addEvidenceToCriterion,
+        removeEvidenceFromCriterion,
+        verifyCriterionEvidence,
+        createInternalAudit,
+        updateInternalAudit,
+        deleteInternalAudit,
+        addCorrectiveActionToAudit,
+        updateCorrectiveActionInAudit,
+        addEvidenceToAudit
       }}
     >
       {children}

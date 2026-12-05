@@ -112,9 +112,9 @@ export async function createNotification(
       id: notifId,
       recipientUserId: recipient,
       userId: recipient,
-      isRead: false,
+      isRead: notification.isRead ?? false,
       createdAt: serverTimestamp()
-    }));
+    }), { merge: true });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -135,13 +135,37 @@ export async function markNotificationAsRead(
   }
 }
 
+export async function markNotificationsAsRead(
+  notificationIds: string[]
+): Promise<void> {
+  if (!notificationIds || notificationIds.length === 0) return;
+  try {
+    const updates = notificationIds.map(id => {
+      const docRef = doc(db, COLLECTION, id);
+      return updateDoc(docRef, { isRead: true, updatedAt: serverTimestamp() });
+    });
+    await Promise.all(updates);
+  } catch (err) {
+    console.warn('[markNotificationsAsRead] Notice:', err);
+  }
+}
+
 export async function markAllNotificationsAsRead(
   userId: string
 ): Promise<void> {
   try {
-    const q = query(collection(db, COLLECTION), where('recipientUserId', '==', userId), where('isRead', '==', false));
-    const snap = await getDocs(q);
-    const updates = snap.docs.map(d => updateDoc(d.ref, { isRead: true, updatedAt: serverTimestamp() }));
+    const q1 = query(collection(db, COLLECTION), where('recipientUserId', '==', userId), where('isRead', '==', false));
+    const snap1 = await getDocs(q1);
+    const updates = snap1.docs.map(d => updateDoc(d.ref, { isRead: true, updatedAt: serverTimestamp() }));
+    
+    const q2 = query(collection(db, COLLECTION), where('userId', '==', userId), where('isRead', '==', false));
+    const snap2 = await getDocs(q2);
+    snap2.docs.forEach(d => {
+      if (!snap1.docs.some(doc1 => doc1.id === d.id)) {
+        updates.push(updateDoc(d.ref, { isRead: true, updatedAt: serverTimestamp() }));
+      }
+    });
+
     await Promise.all(updates);
   } catch (err) {
     console.warn('[markAllNotificationsAsRead] Notice:', err);

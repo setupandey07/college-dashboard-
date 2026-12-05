@@ -14,6 +14,8 @@ import {
   ChevronRight,
   CheckCircle2,
   AlertCircle,
+  AlertTriangle,
+  UserCheck,
   Megaphone,
   BarChart3,
   Layers,
@@ -35,9 +37,19 @@ import {
   TIMETABLE_DAYS,
   DEFAULT_TIMETABLE_SLOTS,
   TimetableSlotConfig,
-  subscribeTimetable
+  subscribeTimetable,
+  normalizeTimetableSlots,
+  LAB_CONSECUTIVE_SLOT_MAP
 } from '../../services/firestore/timetables';
 import { sortStudentsByRollNumber } from '../../lib/academicSort';
+import {
+  normalizeSectionCode,
+  synchronizeDepartmentYearSubjects,
+  getSectionFacultyAssignment,
+  getSectionAssignedSubjects,
+  isSubjectMatchingDepartmentAndYear
+} from '../../lib/subjectSync';
+import { isSubjectOperationAuthorized } from '../../lib/subjectSecurity';
 
 interface ClassDetailsModuleProps {
   section: AcademicSection;
@@ -52,7 +64,7 @@ export const ClassDetailsModule: React.FC<ClassDetailsModuleProps> = ({
   onBack,
   onOpenSyllabusForSubject
 }) => {
-  const { currentRole, currentUser } = useAuth();
+  const { currentRole, currentUser, actualRole } = useAuth();
   const {
     subjects,
     users,
@@ -75,6 +87,13 @@ export const ClassDetailsModule: React.FC<ClassDetailsModuleProps> = ({
 
   // Strict Class Membership & Authorization Verification (Requirement 4 & 5)
   const isAuthorizedForClass = React.useMemo(() => {
+    if (isAdmin) return true;
+    if (isHod) {
+      const hodDeptCode = (currentUser?.departmentCode || '').toUpperCase().trim();
+      const secDeptCode = (section.departmentCode || department.code || '').toUpperCase().trim();
+      if (!hodDeptCode || hodDeptCode === 'UNASSIGNED') return false;
+      return hodDeptCode === secDeptCode;
+    }
     if (!isStudent) return true;
     const stuDeptCode = (currentUser?.departmentCode || '').toUpperCase().trim();
     const secDeptCode = (section.departmentCode || department.code || '').toUpperCase().trim();
@@ -91,7 +110,7 @@ export const ClassDetailsModule: React.FC<ClassDetailsModuleProps> = ({
     if (stuSec && secNorm && stuSec !== secNorm) return false;
 
     return true;
-  }, [isStudent, currentUser, section, department]);
+  }, [isAdmin, isHod, isStudent, currentUser, section, department]);
 
   // Active Tab: 'timetable' | 'subjects' | 'students' | 'attendance' | 'notices'
   const [activeTab, setActiveTab] = useState<'timetable' | 'subjects' | 'students' | 'attendance' | 'notices'>('timetable');
@@ -138,30 +157,11 @@ export const ClassDetailsModule: React.FC<ClassDetailsModuleProps> = ({
     return () => unsub();
   }, [section.id]);
 
-  // 2. Strict Department & Class Isolation for Subjects
-  // Only subjects belonging to this department and assigned to this specific class / academic year / section
-  const classSubjects = subjects.filter(sub => {
-    const matchDept =
-      sub.department?.toLowerCase() === department.name.toLowerCase() ||
-      sub.department?.toLowerCase() === department.code.toLowerCase() ||
-      (sub as any).departmentCode?.toLowerCase() === department.code.toLowerCase();
-
-    if (!matchDept) return false;
-
-    // Explicit classroom match: if classId matches, it's definitively for this classroom
-    if (sub.classId && sub.classId === section.id) return true;
-
-    // Strict year match
-    const subYearNum = sub.year || (sub.semester ? Math.ceil(sub.semester / 2) : undefined);
-    const matchYear = subYearNum === section.yearNumber;
-
-    // Strict section match: Section A must NEVER show Section B subjects!
-    const normSubSec = (sub.section || '').replace(/^Section\s+/i, '').trim().toUpperCase();
-    const normClassSec = section.sectionName.replace(/^Section\s+/i, '').trim().toUpperCase();
-    const matchSec = normSubSec === normClassSec;
-
-    return matchYear && matchSec;
-  });
+  // 2. Department & Academic Year Synchronized Curriculum Subjects
+  // Accurately resolves unique subjects assigned to this section, preserving section-specific teachers.
+  const classSubjects = React.useMemo(() => {
+    return getSectionAssignedSubjects(subjects, section, department.code);
+  }, [subjects, department.code, section]);
 
   // Department faculty users
   const deptFacultyUsers = users.filter(
@@ -250,11 +250,8 @@ export const ClassDetailsModule: React.FC<ClassDetailsModuleProps> = ({
       )
     : 0;
 
-  // Active slots configuration from database or defaults
-  const activeSlots: TimetableSlotConfig[] =
-    timetable?.slotsConfig && timetable.slotsConfig.length > 0
-      ? timetable.slotsConfig
-      : DEFAULT_TIMETABLE_SLOTS;
+  // Active slots configuration strictly adhering to institutional canonical timings & breaks
+  const activeSlots: TimetableSlotConfig[] = normalizeTimetableSlots(timetable?.slotsConfig);
 
   // Handle Class Metadata Update
   const handleSaveMetadata = async () => {
@@ -284,7 +281,9 @@ export const ClassDetailsModule: React.FC<ClassDetailsModuleProps> = ({
       setSubCode(sub.code);
       setSubCredits(sub.credits);
       setSubType(sub.type || 'theory');
-      setSubFacultyId(sub.facultyId || '');
+      const normSec = normalizeSectionCode(section.sectionName);
+      const secFac = getSectionFacultyAssignment(sub, normSec);
+      setSubFacultyId(secFac.facultyId || sub.facultyId || deptFacultyUsers[0]?.id || '');
       setSubDescription(sub.description || '');
     } else {
       setEditingSubject(null);
@@ -298,7 +297,7 @@ export const ClassDetailsModule: React.FC<ClassDetailsModuleProps> = ({
     setIsSubjectModalOpen(true);
   };
 
-  // Save Subject
+  // Save Subject with automatic multi-section synchronization and section-specific teacher assignment
   const handleSaveSubject = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!subCode.trim() || !subName.trim()) {
@@ -306,27 +305,47 @@ export const ClassDetailsModule: React.FC<ClassDetailsModuleProps> = ({
       return;
     }
 
+    const normSec = normalizeSectionCode(section.sectionName);
     const assignedTeacher = users.find(u => u.id === subFacultyId);
+    const teacherName = assignedTeacher ? assignedTeacher.name : 'Unassigned';
+
     setIsSubmitting(true);
     try {
+      // 1. Check if this subject already exists in this department & year (reuse and synchronize instead of duplicating)
+      const existingSubject = editingSubject || subjects.find(s =>
+        s.code.trim().toUpperCase() === subCode.trim().toUpperCase() &&
+        isSubjectMatchingDepartmentAndYear(s, department.code, section.yearNumber, section.semester)
+      );
+
+      // 2. Prepare sectionFaculty map preserving assignments for other sections
+      const updatedSectionFaculty: Record<string, { facultyId: string; facultyName: string }> = {
+        ...(existingSubject?.sectionFaculty || {})
+      };
+      if (normSec) {
+        updatedSectionFaculty[normSec] = {
+          facultyId: subFacultyId || '',
+          facultyName: teacherName
+        };
+      }
+
       const subjectPayload: Subject = {
-        id: editingSubject?.id || `sub-${department.code.toLowerCase()}-${subCode.trim().toLowerCase().replace(/[^a-z0-9]/g, '')}`,
+        id: existingSubject?.id || `sub-${department.code.toLowerCase()}-${section.yearNumber}yr-${subCode.trim().toLowerCase().replace(/[^a-z0-9]/g, '')}`,
         code: subCode.trim().toUpperCase(),
         name: subName.trim(),
         department: department.name,
         departmentCode: department.code,
         year: section.yearNumber,
-        semester: section.yearNumber * 2, // Standard mapping
-        section: section.sectionName,
-        classId: section.id,
+        semester: section.semester || (section.yearNumber * 2), // Standard mapping
+        section: 'ALL', // Canonical shared subject across all sections of this year and semester
+        classId: undefined,
         credits: Number(subCredits) || 4,
         type: subType,
-        facultyId: subFacultyId || '',
-        facultyName: assignedTeacher ? assignedTeacher.name : 'Unassigned',
+        facultyId: subFacultyId || existingSubject?.facultyId || '',
+        facultyName: teacherName !== 'Unassigned' ? teacherName : (existingSubject?.facultyName || 'Unassigned'),
         description: subDescription.trim(),
         totalHoursPlanned: Number(subCredits) * 12,
-        hoursConducted: editingSubject?.hoursConducted || 0,
-        units: editingSubject?.units || [
+        hoursConducted: existingSubject?.hoursConducted || 0,
+        units: existingSubject?.units || [
           {
             id: 'u1',
             unitNumber: 1,
@@ -340,15 +359,16 @@ export const ClassDetailsModule: React.FC<ClassDetailsModuleProps> = ({
             ]
           }
         ],
-        status: editingSubject?.status || 'on_track'
+        status: existingSubject?.status || 'on_track',
+        sectionFaculty: updatedSectionFaculty
       };
 
-      if (editingSubject) {
-        await updateSubject(editingSubject.id, subjectPayload);
-        showNotification('success', `Subject ${subjectPayload.code} updated.`);
+      if (existingSubject) {
+        await updateSubject(existingSubject.id, subjectPayload);
+        showNotification('success', `Subject ${subjectPayload.code} synchronized across all sections. Teacher for ${section.sectionName} assigned.`);
       } else {
         await createSubject(subjectPayload);
-        showNotification('success', `Subject ${subjectPayload.code} created and assigned to ${section.sectionName}.`);
+        showNotification('success', `Subject ${subjectPayload.code} created and synchronized across all sections of Year ${section.yearNumber}.`);
       }
       setIsSubjectModalOpen(false);
     } catch (err: any) {
@@ -464,13 +484,14 @@ export const ClassDetailsModule: React.FC<ClassDetailsModuleProps> = ({
           <div>
             <h3 className="text-base font-bold text-slate-900">Classroom Access Restricted</h3>
             <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
-              You are not enrolled in <strong>{section.academicYear} - {section.sectionName} ({department.code})</strong>.
-              Under institution security guidelines, student access is strictly limited to your registered branch, academic semester, and class section.
+              {isHod
+                ? `As Head of Department, your administrative scope is strictly restricted to your assigned department (${currentUser?.departmentCode || 'Assigned'}). You cannot access or manage classes in ${department.code}.`
+                : `You are not enrolled in ${section.academicYear} - ${section.sectionName} (${department.code}). Under institution security guidelines, student access is strictly limited to your registered branch, academic semester, and class section.`}
             </p>
           </div>
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-left text-xs text-slate-600 space-y-1">
-            <p><span className="font-semibold text-slate-700">Your Enrolled Department:</span> {currentUser?.department || currentUser?.departmentCode || 'Unassigned'}</p>
-            <p><span className="font-semibold text-slate-700">Your Enrolled Section:</span> {currentUser?.section || 'Unassigned'}</p>
+            <p><span className="font-semibold text-slate-700">{isHod ? 'Your Assigned Department:' : 'Your Enrolled Department:'}</span> {currentUser?.department || currentUser?.departmentCode || 'Unassigned'}</p>
+            {!isHod && <p><span className="font-semibold text-slate-700">Your Enrolled Section:</span> {currentUser?.section || 'Unassigned'}</p>}
             <p><span className="font-semibold text-slate-700">Target Classroom:</span> {department.code} - {section.academicYear} ({section.sectionName})</p>
           </div>
           <button
@@ -744,20 +765,20 @@ export const ClassDetailsModule: React.FC<ClassDetailsModuleProps> = ({
                 </h2>
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
-                Working Schedule: 9:00 AM – 1:00 PM (4 × 50m Periods) • 2:00 PM – 5:00 PM (3 × 50m Periods)
+                Morning: 9:00 AM – 12:50 PM (Periods 1–4, 10-min breaks) • Lunch: 1:00 PM – 2:00 PM • Afternoon: 2:00 PM – 4:50 PM (Periods 5–7, 10-min breaks)
               </p>
             </div>
 
             {canEdit && (
               <span className="text-[11px] text-slate-500 bg-slate-100 px-2.5 py-1 rounded">
-                💡 Click any period slot to assign or reallocate subject
+                💡 Click any period slot to assign subject or schedule continuous 3-period lab
               </span>
             )}
           </div>
 
           {/* Timetable Matrix Grid */}
           <div className="overflow-x-auto">
-            <table className="w-full text-center border-collapse text-xs min-w-[850px]">
+            <table className="w-full text-center border-collapse text-xs min-w-[900px]">
               <thead>
                 <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-slate-600">
                   <th className="py-3 px-3 text-left w-28 uppercase tracking-wider">Day</th>
@@ -765,7 +786,7 @@ export const ClassDetailsModule: React.FC<ClassDetailsModuleProps> = ({
                     <th
                       key={slot.id}
                       className={`py-2 px-2 border-l border-slate-200 text-center ${
-                        slot.isBreak || slot.isBuffer ? 'bg-amber-50/60 text-amber-900 w-24' : 'min-w-[90px]'
+                        slot.isBreak || slot.isBuffer ? 'bg-amber-50/60 text-amber-900 w-28' : 'min-w-[105px]'
                       }`}
                     >
                       <span className="font-bold block">{slot.label}</span>
@@ -790,9 +811,10 @@ export const ClassDetailsModule: React.FC<ClassDetailsModuleProps> = ({
                         return (
                           <td
                             key={slot.id}
-                            className="py-2 px-2 border-l border-slate-200 bg-amber-50/40 text-[10px] font-bold text-amber-800 uppercase tracking-wider"
+                            className="py-2 px-2 border-l border-slate-200 bg-amber-50/40 text-[10px] font-bold text-amber-800 uppercase tracking-wider text-center"
                           >
                             Lunch Break
+                            <span className="block text-[9px] font-normal text-amber-600 font-mono">1:00 PM – 2:00 PM</span>
                           </td>
                         );
                       }
@@ -809,7 +831,75 @@ export const ClassDetailsModule: React.FC<ClassDetailsModuleProps> = ({
                       }
 
                       const cell = timetable?.schedule?.[day]?.[slot.id];
+                      const isLab = Boolean(cell?.isLabSession || cell?.type === 'lab');
 
+                      // If this slot is part of a 3-period lab session, but NOT the starting slot:
+                      // SKIP rendering <td> because the starting slot spans colSpan={3}!
+                      if (isLab && cell && cell.labSlotIndex !== undefined && cell.labSlotIndex > 0) {
+                        return null;
+                      }
+
+                      // Check if this slot begins a 3-period continuous lab session
+                      const isLabStart = isLab && cell && (cell.labSlotIndex === 0 || (cell.labDurationSlots === 3 && cell.labSlotIndex === undefined));
+
+                      if (isLabStart && cell) {
+                        return (
+                          <td
+                            key={slot.id}
+                            colSpan={3}
+                            onClick={() => {
+                              if (canEdit) {
+                                setSelectedSlotForEdit({ day, slot });
+                                setSelectedSubjectIdForSlot(cell.subjectId);
+                                setSlotRoomOverride(cell.roomNumber || '');
+                                setIsLabSessionMode(true);
+                              }
+                            }}
+                            className={`py-2 px-2 border-l border-slate-200 bg-amber-50/70 transition-all ${
+                              canEdit ? 'cursor-pointer hover:bg-amber-100/80' : ''
+                            }`}
+                          >
+                            <div className="p-3 rounded-xl bg-gradient-to-r from-amber-50 via-orange-50 to-amber-50 border border-amber-300 shadow-2xs text-left group relative flex flex-col justify-between min-h-[85px]">
+                              <div>
+                                <div className="flex items-center justify-between gap-1 mb-1.5 flex-wrap">
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded bg-amber-200 text-amber-950 border border-amber-300/80 shadow-2xs">
+                                    <span>🔬</span> 3-PERIOD CONTINUOUS PRACTICAL LAB
+                                  </span>
+                                  <span className="text-[10px] font-bold text-amber-900 font-mono bg-white/70 px-1.5 py-0.5 rounded border border-amber-200">
+                                    {cell.timeRange || '3 Periods'} ({cell.occupiedPeriods ? `Periods ${cell.occupiedPeriods.join(', ')}` : 'Continuous Session'})
+                                  </span>
+                                </div>
+                                <div className="flex items-baseline gap-2 mt-0.5">
+                                  <span className="font-mono font-black text-sm text-[#0F172A] tracking-wide">
+                                    {cell.subjectCode}
+                                  </span>
+                                  <span className="font-bold text-xs text-slate-800 line-clamp-1">
+                                    {cell.subjectName}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center justify-between pt-2 mt-2 border-t border-amber-200 text-[11px] text-slate-600">
+                                <span className="flex items-center gap-1 font-semibold text-slate-700 truncate">
+                                  <UserCheck className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                                  <span className="truncate">{cell.facultyName || 'Instructor Unassigned'}</span>
+                                </span>
+                                <span className="flex items-center gap-1 font-bold text-amber-900 bg-white px-2 py-0.5 rounded border border-amber-200 shrink-0">
+                                  <MapPin className="w-3 h-3 text-amber-700" />
+                                  {cell.roomNumber || 'Practical Lab'}
+                                </span>
+                              </div>
+                              {canEdit && (
+                                <span className="text-[9px] text-amber-700 mt-1 block italic text-center">
+                                  Click to edit or release 3-slot lab session
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                        );
+                      }
+
+                      // Standard 1-Period Cell
                       return (
                         <td
                           key={slot.id}
@@ -826,51 +916,21 @@ export const ClassDetailsModule: React.FC<ClassDetailsModuleProps> = ({
                           }`}
                         >
                           {cell ? (
-                            /* Timetable Cell: Displays Subject Code and 3-slot Lab indicator if lab */
                             <div
-                              className={`p-2 rounded border transition-all text-center group relative ${
-                                cell.isLabSession || cell.type === 'lab'
-                                  ? 'bg-amber-50/90 border-amber-300 text-amber-950 ring-1 ring-amber-200/50'
-                                  : 'bg-indigo-50 border-indigo-200 text-indigo-950'
-                              }`}
+                              className="p-2 rounded border transition-all text-center group relative bg-indigo-50 border-indigo-200 text-indigo-950"
                               title={`${cell.subjectName} • ${cell.facultyName || 'No Faculty'} • ${cell.roomNumber || 'Room N/A'}`}
                             >
-                              {(cell.isLabSession || cell.type === 'lab') && (
-                                <span className="inline-block text-[9px] font-black uppercase tracking-wider px-1.5 py-0.2 rounded bg-amber-200/90 text-amber-950 border border-amber-300/80 mb-0.5">
-                                  🔬 Lab {cell.labSlotIndex !== undefined ? `(${cell.labSlotIndex + 1}/3)` : ''}
-                                </span>
-                              )}
                               <span className="font-mono font-black text-xs block text-[#0F172A] tracking-wide">
                                 {cell.subjectCode}
                               </span>
-
                               <span className="text-[10px] text-slate-500 block truncate mt-0.5 font-medium">
                                 {cell.roomNumber || section.roomNumber || 'R-TBD'}
                               </span>
-
-                              {/* Hover Tooltip Card */}
-                              <div className="hidden group-hover:block absolute z-20 bottom-full left-1/2 -translate-x-1/2 mb-2 w-48 p-2.5 bg-slate-900 text-white rounded-md shadow-lg text-[10px] text-left pointer-events-none animate-in fade-in zoom-in-95 duration-150">
-                                <div className="flex items-center justify-between">
-                                  <p className="font-bold text-amber-300">{cell.subjectCode}</p>
-                                  {(cell.isLabSession || cell.type === 'lab') && (
-                                    <span className="text-[9px] bg-amber-400 text-slate-950 px-1 font-bold rounded">
-                                      3-Slot Lab
-                                    </span>
-                                  )}
-                                </div>
-                                <p className="font-medium text-slate-200 line-clamp-2 mt-0.5">{cell.subjectName}</p>
-                                <div className="mt-1 pt-1 border-t border-slate-700 text-slate-400 space-y-0.5">
-                                  <p>Faculty: <span className="text-white">{cell.facultyName || 'Unassigned'}</span></p>
-                                  <p>Room: <span className="text-white">{cell.roomNumber || section.roomNumber || 'N/A'}</span></p>
-                                  <p>Type: <span className="capitalize text-white">{cell.type || 'Theory'}</span></p>
-                                  {cell.isLabSession && (
-                                    <p className="text-amber-300 font-semibold">Slot {((cell.labSlotIndex ?? 0) + 1)} of 3-slot continuous session</p>
-                                  )}
-                                </div>
-                              </div>
+                              <span className="text-[9px] text-indigo-700 block truncate mt-0.5 font-semibold">
+                                {cell.facultyName || 'Unassigned'}
+                              </span>
                             </div>
                           ) : (
-                            /* Empty Slot */
                             <div className="py-3 text-[11px] text-slate-300 hover:text-indigo-600 border border-dashed border-transparent hover:border-indigo-300 rounded transition-colors">
                               {canEdit ? '+ Slot' : '—'}
                             </div>
@@ -1001,23 +1061,41 @@ export const ClassDetailsModule: React.FC<ClassDetailsModuleProps> = ({
                       </div>
                     </div>
 
-                    {/* Card Actions Footer: Direct Link to Existing Syllabus Builder (Requirement 3) */}
+                    {/* Card Actions Footer: Direct Link to Existing Syllabus Builder (Teacher-Specific Edit Authorization) */}
                     <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
-                      <button
-                        onClick={() => {
-                          if (onOpenSyllabusForSubject) {
-                            onOpenSyllabusForSubject(sub.id);
-                          } else {
-                            showNotification('success', `Opening syllabus for ${sub.code}...`);
-                          }
-                        }}
-                        className="flex items-center gap-1 px-3 py-1.5 rounded bg-indigo-50 hover:bg-indigo-100 text-[#4F46E5] text-xs font-bold transition-all cursor-pointer"
-                        title="Open existing Syllabus Builder to edit units and topics"
-                      >
-                        <BookOpen className="w-3.5 h-3.5" />
-                        Edit Syllabus
-                        <ExternalLink className="w-3 h-3" />
-                      </button>
+                      {(isAdmin || isHod || isSubjectOperationAuthorized(currentUser, actualRole || currentRole, sub.id, subjects).authorized) ? (
+                        <button
+                          onClick={() => {
+                            if (onOpenSyllabusForSubject) {
+                              onOpenSyllabusForSubject(sub.id);
+                            } else {
+                              showNotification('success', `Opening syllabus builder for ${sub.code}...`);
+                            }
+                          }}
+                          className="flex items-center gap-1 px-3 py-1.5 rounded bg-indigo-50 hover:bg-indigo-100 text-[#4F46E5] text-xs font-bold transition-all cursor-pointer"
+                          title="Edit Syllabus units and topics for your assigned subject"
+                        >
+                          <BookOpen className="w-3.5 h-3.5" />
+                          Edit Syllabus
+                          <ExternalLink className="w-3 h-3" />
+                        </button>
+                      ) : (
+                        <button
+                          onClick={() => {
+                            if (onOpenSyllabusForSubject) {
+                              onOpenSyllabusForSubject(sub.id);
+                            } else {
+                              showNotification('success', `Opening syllabus view for ${sub.code}...`);
+                            }
+                          }}
+                          className="flex items-center gap-1 px-3 py-1.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-medium transition-all cursor-pointer"
+                          title="View syllabus units and topics (Read-Only)"
+                        >
+                          <BookOpen className="w-3.5 h-3.5" />
+                          View Syllabus
+                          <ExternalLink className="w-3 h-3" />
+                        </button>
+                      )}
 
                       {canEdit && (
                         <div className="flex items-center gap-1">
@@ -1456,11 +1534,41 @@ export const ClassDetailsModule: React.FC<ClassDetailsModuleProps> = ({
                     </label>
                   </div>
                   {isLabSessionMode && (
-                    <div className="text-[10px] text-amber-900 bg-amber-100/70 p-2 rounded border border-amber-200 mt-1 leading-relaxed space-y-0.5">
-                      <p className="font-bold">🔬 3-Slot Consecutive Lab Practical</p>
-                      <p>
-                        Automatically reserves this slot and the next 2 consecutive periods. Valid starting slots: Period 1 (9:00 AM), Period 2 (10:00 AM), or Period 5 (2:00 PM).
-                      </p>
+                    <div className="mt-2 space-y-2">
+                      {['p1', 'p2', 'p5'].includes(selectedSlotForEdit.slot.id) ? (
+                        <div className="text-[11px] text-emerald-900 bg-emerald-50 p-2.5 rounded-lg border border-emerald-200 leading-relaxed">
+                          <p className="font-bold flex items-center gap-1 text-emerald-800">
+                            <span>✓</span> Valid 3-Period Lab Practical Slot
+                          </p>
+                          <p className="text-[11px] text-emerald-700 mt-1">
+                            {selectedSlotForEdit.slot.id === 'p1' && 'Will occupy Period 1, Period 2, and Period 3 continuously (9:00 AM – 11:50 AM).'}
+                            {selectedSlotForEdit.slot.id === 'p2' && 'Will occupy Period 2, Period 3, and Period 4 continuously (10:00 AM – 12:50 PM).'}
+                            {selectedSlotForEdit.slot.id === 'p5' && 'Will occupy Period 5, Period 6, and Period 7 continuously (2:00 PM – 4:50 PM).'}
+                          </p>
+                          {(() => {
+                            const targetSlotIds = selectedSlotForEdit.slot.id === 'p1' ? ['p2', 'p3'] : selectedSlotForEdit.slot.id === 'p2' ? ['p3', 'p4'] : ['p6', 'p7'];
+                            const daySched = timetable?.schedule?.[selectedSlotForEdit.day] || {};
+                            const conflicts = targetSlotIds.filter(sId => daySched[sId]?.subjectCode && daySched[sId]?.labGroupId !== daySched[selectedSlotForEdit.slot.id]?.labGroupId);
+                            return conflicts.length > 0 ? (
+                              <p className="text-[10px] text-amber-800 bg-amber-100/80 p-1.5 rounded mt-1.5 border border-amber-300 font-semibold">
+                                Note: Replaces existing scheduled subject in slot(s): {conflicts.map(c => `${c.toUpperCase()} (${daySched[c]?.subjectCode})`).join(', ')}.
+                              </p>
+                            ) : null;
+                          })()}
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-red-900 bg-red-50 p-2.5 rounded-lg border border-red-200 leading-relaxed">
+                          <p className="font-bold flex items-center gap-1 text-red-800">
+                            <span>⚠️</span> Invalid Starting Slot for Lab Session
+                          </p>
+                          <p className="text-[11px] text-red-700 mt-1">
+                            A lab practical must occupy exactly 3 consecutive periods without overlapping the lunch break (1:00 PM – 2:00 PM) or exceeding 5:00 PM.
+                          </p>
+                          <p className="text-[11px] font-semibold text-red-800 mt-1">
+                            Eligible starting slots are: Period 1 (9:00 AM), Period 2 (10:00 AM), or Period 5 (2:00 PM).
+                          </p>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1507,8 +1615,13 @@ export const ClassDetailsModule: React.FC<ClassDetailsModuleProps> = ({
                   <button
                     type="button"
                     onClick={handleSaveSlotAssignment}
-                    disabled={isSubmitting}
-                    className="px-4 py-1.5 text-xs font-semibold bg-[#0F172A] hover:bg-slate-800 text-white rounded shadow-xs cursor-pointer"
+                    disabled={
+                      isSubmitting ||
+                      (Boolean(selectedSubjectIdForSlot) &&
+                        (isLabSessionMode || classSubjects.find(s => s.id === selectedSubjectIdForSlot)?.type === 'lab') &&
+                        !['p1', 'p2', 'p5'].includes(selectedSlotForEdit.slot.id))
+                    }
+                    className="px-4 py-1.5 text-xs font-semibold bg-[#0F172A] hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded shadow-xs cursor-pointer"
                   >
                     {isSubmitting ? 'Saving...' : 'Confirm Allocation'}
                   </button>

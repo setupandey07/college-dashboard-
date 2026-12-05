@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   LayoutDashboard,
+  BookOpen,
   CalendarCheck,
   Award,
   BookOpenCheck,
@@ -16,15 +17,18 @@ import {
   GraduationCap,
   BookMarked,
   Compass,
-  Sparkles
+  Sparkles,
+  BarChart3
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useAcademicData } from '../../context/AcademicDataContext';
 import { UserRole } from '../../types';
 import { SidebarCampusLineArt } from '../common/AcademicIllustrations';
+import { getUnreadCircularsCount } from '../../lib/announcementUtils';
 
 export type NavTab =
   | 'dashboard'
+  | 'allocated_courses'
   | 'classrooms'
   | 'attendance'
   | 'marks'
@@ -65,7 +69,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCloseMobile
 }) => {
   const { currentRole, currentUser, actualRole, isSimulatingRole } = useAuth();
-  const { queries, studentAttendance } = useAcademicData();
+  const { queries, studentAttendance, announcements, unreadNotificationCount } = useAcademicData();
 
   // Strict User Isolation: personal attendance shortage badge ONLY for authentic student session
   const myStudentAttendance = (actualRole === 'student' && !isSimulatingRole)
@@ -81,12 +85,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const lowAttendanceCount = myStudentAttendance.filter(a => a.percentage < 75).length;
   const pendingQueriesCount = queries.filter(q => q.status !== 'resolved').length;
 
+  const unreadCircularsCount = unreadNotificationCount;
+
   const menuItems: MenuItem[] = [
     {
       id: 'dashboard',
       label: 'Dashboard',
       icon: LayoutDashboard,
       roles: ['admin', 'hod', 'faculty', 'lab_assistant', 'student']
+    },
+    {
+      id: 'allocated_courses',
+      label: 'Allocated Courses',
+      icon: BookOpen,
+      roles: ['faculty', 'lab_assistant']
     },
     {
       id: 'classrooms',
@@ -96,17 +108,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       id: 'attendance',
-      label: 'Attendance Records',
+      label: currentRole === 'student' ? 'My Attendance' : 'Attendance',
       icon: CalendarCheck,
-      roles: ['hod', 'faculty', 'lab_assistant', 'student'],
+      roles: ['faculty', 'lab_assistant', 'student'],
       badge: currentRole === 'student' && lowAttendanceCount > 0 ? `${lowAttendanceCount} Shortage` : undefined,
       badgeVariant: 'red'
     },
     {
       id: 'marks',
-      label: 'Marks & Internal CIA',
+      label: currentRole === 'student' ? 'My Marks & Grades' : 'Marks & Internal CIA',
       icon: Award,
-      roles: ['admin', 'hod', 'faculty', 'lab_assistant', 'student']
+      roles: ['faculty', 'student']
+    },
+    {
+      id: 'reports',
+      label: 'Reports & Analytics',
+      icon: BarChart3,
+      roles: ['admin', 'hod']
     },
     {
       id: 'notes',
@@ -170,18 +188,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       badgeVariant: 'green'
     },
     {
-      id: 'reports',
-      label: 'Accreditation & Audits',
-      icon: FileSpreadsheet,
-      roles: ['admin', 'hod', 'faculty'],
-      section: 'GOVERNANCE & SUPPORT'
-    },
-    {
       id: 'announcements',
       label: 'Circulars & Notices',
       icon: Megaphone,
       roles: ['admin', 'hod', 'faculty', 'lab_assistant', 'student'],
-      section: 'GOVERNANCE & SUPPORT'
+      section: 'GOVERNANCE & SUPPORT',
+      badge: unreadCircularsCount > 0 ? (unreadCircularsCount > 9 ? '9+' : unreadCircularsCount) : undefined,
+      badgeVariant: 'red'
     },
     {
       id: 'profile',

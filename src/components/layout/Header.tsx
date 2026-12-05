@@ -43,9 +43,11 @@ export const Header: React.FC<HeaderProps> = ({
     announcements,
     queries,
     notifications,
+    noticeNotifications,
     unreadNotificationCount,
     markNotificationRead,
     markAllNotificationsRead,
+    markNoticeNotificationsAsRead,
     deleteNotification,
     clearAllNotifications
   } = useAcademicData();
@@ -121,10 +123,14 @@ export const Header: React.FC<HeaderProps> = ({
     switch (currentTab) {
       case 'dashboard':
         return 'Academic Administration Dashboard';
+      case 'allocated_courses':
+        return 'Allocated Courses & Teaching Load';
       case 'attendance':
-        return 'Attendance Monitoring & Eligibility Registry';
+        return 'Attendance & Class Photo Evidence Registry';
       case 'marks':
-        return 'Marks & Internal Assessments';
+        return 'Internal Assessment Marks & Grade Registry';
+      case 'reports':
+        return 'Reports & Analytics';
       case 'notes':
         return 'Master Notes & Academic Batches Repository';
       case 'syllabus':
@@ -139,8 +145,6 @@ export const Header: React.FC<HeaderProps> = ({
         return 'Grievance Redressal & Academic Queries';
       case 'innovation':
         return 'Innovation Cell, R&D & Incubation Hub';
-      case 'reports':
-        return 'Accreditation Dossiers & Statutory Audits';
       case 'announcements':
         return 'Official Circulars & Senate Notifications';
       case 'lab_ops':
@@ -284,20 +288,35 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
           )}
 
-          {/* Private Notifications Dropdown */}
-          <div className="relative" ref={notifMenuRef}>
+          {/* Smart Notification Bell -> Navigates directly to dedicated Notices & Circulars page */}
+          <div className="relative">
             {(() => {
-              const hasUrgentAlert = notifications.some(n => !n.isRead && n.type === 'alert');
+              const hasUrgentAlert = noticeNotifications.some(n => !n.isRead && (n.type === 'alert' || n.priority === 'urgent'));
               return (
                 <button
-                  onClick={() => setShowNotifications(!showNotifications)}
+                  onClick={async () => {
+                    // 1. Immediately mark currently unread notice notifications as read in Firebase
+                    if (unreadNotificationCount > 0) {
+                      await markNoticeNotificationsAsRead();
+                    }
+                    // 2. Navigate directly to the dedicated Notices & Circulars page
+                    if (onSelectTab) {
+                      onSelectTab('announcements');
+                    }
+                  }}
                   className={`relative p-2.5 rounded-xl transition-all border cursor-pointer ${
                     hasUrgentAlert
                       ? 'bg-red-50 text-red-600 border-red-300 ring-2 ring-red-400/40 animate-pulse'
                       : 'text-[#4D6D61] hover:text-[#14382C] hover:bg-[#F4F8F6] border-transparent hover:border-[#D9E6DE]'
                   }`}
-                  aria-label="Private Notifications"
-                  title={hasUrgentAlert ? 'Urgent Alert Received!' : 'Personal Notifications & Alerts'}
+                  aria-label="Notices & Circulars"
+                  title={
+                    hasUrgentAlert
+                      ? 'Urgent Notice Received! Click to view Notices & Circulars'
+                      : unreadNotificationCount > 0
+                      ? `${unreadNotificationCount} unread notices. Click to view Notices & Circulars`
+                      : 'Notices & Official Circulars'
+                  }
                 >
                   <Bell className="w-4 h-4" />
                   {unreadNotificationCount > 0 && (
@@ -310,146 +329,6 @@ export const Header: React.FC<HeaderProps> = ({
                 </button>
               );
             })()}
-
-            {showNotifications && (
-              <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white border border-[#D9E6DE] rounded-2xl shadow-xl py-2 z-50 animate-in fade-in duration-100">
-                <div className="px-4 py-2.5 border-b border-[#EAF0EC] flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-[#14382C] uppercase tracking-wider">
-                      Private Notifications
-                    </span>
-                    {unreadNotificationCount > 0 && (
-                      <span className="text-[10px] font-bold text-red-700 bg-red-50 px-2 py-0.5 rounded-full border border-red-200">
-                        {unreadNotificationCount} New
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {unreadNotificationCount > 0 && (
-                      <button
-                        onClick={() => markAllNotificationsRead()}
-                        className="text-[10px] font-bold text-[#166E52] hover:underline cursor-pointer"
-                      >
-                        Mark all read
-                      </button>
-                    )}
-                    {notifications.length > 0 && (
-                      <button
-                        onClick={() => clearAllNotifications()}
-                        className="text-[10px] font-bold text-slate-400 hover:text-red-600 hover:underline cursor-pointer ml-1"
-                      >
-                        Clear all
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="divide-y divide-[#EAF0EC] max-h-80 overflow-y-auto custom-scrollbar">
-                  {notifications.length === 0 ? (
-                    <div className="p-6 text-center text-[#6F8B7F]">
-                      <Bell className="w-6 h-6 mx-auto mb-2 text-slate-300" />
-                      <p className="text-xs font-medium">No personal notifications</p>
-                      <p className="text-[10px] text-slate-400 mt-0.5">
-                        Direct query replies, attendance updates, and timetable changes will appear here privately.
-                      </p>
-                    </div>
-                  ) : (
-                    notifications.map(item => {
-                      const isUnread = !item.isRead;
-                      return (
-                        <div
-                          key={item.id}
-                          onClick={async () => {
-                            if (isUnread) await markNotificationRead(item.id);
-                            setShowNotifications(false);
-                            if (item.linkTab && onSelectTab) {
-                              onSelectTab(item.linkTab as NavTab);
-                            }
-                          }}
-                          className={`group relative p-3.5 transition-colors cursor-pointer ${
-                            isUnread ? 'bg-[#F4F9F6] hover:bg-[#EAF4EE]' : 'hover:bg-[#F9FBFA]'
-                          }`}
-                        >
-                          <div className="flex items-start gap-2.5">
-                            <span
-                              className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${
-                                item.type === 'alert' || (item.type as any) === 'error'
-                                  ? 'bg-[#EF4444] animate-pulse'
-                                  : item.type === 'warning'
-                                  ? 'bg-[#F59E0B]'
-                                  : item.type === 'success'
-                                  ? 'bg-[#10B981]'
-                                  : 'bg-[#1B8B67]'
-                              }`}
-                            />
-                            <div className="flex-1 min-w-0">
-                              <div className="flex items-center justify-between gap-1">
-                                <div className="flex items-center gap-1.5 truncate">
-                                  <p className={`text-xs truncate ${isUnread ? 'font-bold text-[#14382C]' : 'font-medium text-slate-700'}`}>
-                                    {item.title}
-                                  </p>
-                                  {item.linkTab && (
-                                    <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 border border-slate-200 shrink-0">
-                                      {item.linkTab}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="flex items-center gap-1 shrink-0">
-                                  {isUnread && (
-                                    <span className="w-1.5 h-1.5 rounded-full bg-[#1B8B67] shrink-0" />
-                                  )}
-                                  <button
-                                    onClick={async (e) => {
-                                      e.stopPropagation();
-                                      await deleteNotification(item.id);
-                                    }}
-                                    className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-md transition-all cursor-pointer"
-                                    title="Dismiss notification"
-                                    aria-label="Dismiss notification"
-                                  >
-                                    <X className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </div>
-                              <p className="text-[11px] text-[#4D6D61] mt-0.5 line-clamp-2">
-                                {item.message}
-                              </p>
-                              <div className="flex items-center justify-between mt-1 text-[10px] text-[#6F8B7F]">
-                                <span>{item.senderName ? `From: ${item.senderName}` : 'System'}</span>
-                                <span>{item.createdAt ? String(item.createdAt).slice(0, 16).replace('T', ' ') : ''}</span>
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-
-                <div className="px-4 py-2 border-t border-[#EAF0EC] bg-[#FAFCFA] flex items-center justify-between text-[11px]">
-                  <button
-                    onClick={() => {
-                      setShowNotifications(false);
-                      if (onSelectTab) onSelectTab('announcements');
-                    }}
-                    className="text-slate-600 hover:text-[#166E52] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
-                  >
-                    <span>Circulars Board</span>
-                    <ArrowRight className="w-3 h-3 text-[#166E52]" />
-                  </button>
-                  <button
-                    onClick={() => {
-                      setShowNotifications(false);
-                      if (onSelectTab) onSelectTab('queries');
-                    }}
-                    className="text-slate-600 hover:text-[#166E52] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
-                  >
-                    <span>Academic Queries</span>
-                    <ArrowRight className="w-3 h-3 text-[#166E52]" />
-                  </button>
-                </div>
-              </div>
-            )}
           </div>
 
           {/* User Profile Dropdown matching reference */}

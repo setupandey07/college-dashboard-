@@ -12,10 +12,12 @@ import {
   Unsubscribe,
   serverTimestamp
 } from 'firebase/firestore';
-import { db, sanitizeForFirestore } from '../../lib/firebase';
+import { auth, db, sanitizeForFirestore } from '../../lib/firebase';
 import { UserProfile } from '../../types';
 import { handleFirestoreError, OperationType } from '../../lib/errors';
 import { logAuditEvent } from './auditLogs';
+import { assertValidPhoneNumber, isValid10DigitPhone } from '../../lib/phoneValidation';
+import { isAuthorizedDevAdminIdentity } from '../../lib/authHelpers';
 
 const COLLECTION = 'users';
 
@@ -98,7 +100,7 @@ export async function createOrUpdateAdminProfile(
     department: 'Dean & Academic Administration',
     departmentCode: 'ADMIN',
     avatar: photoURL || existingUser?.avatar || '',
-    phone: existingUser?.phone || '+91 98450 11223',
+    phone: existingUser?.phone ? (isValid10DigitPhone(existingUser.phone) ? existingUser.phone : '9845011223') : '9845011223',
     regId: existingUser?.regId || 'EMP-ADM-5077',
     designation: existingUser?.designation || 'Principal & Chief Academic Officer',
     joiningYear: existingUser?.joiningYear || '2024',
@@ -138,6 +140,32 @@ export async function getUsers(): Promise<UserProfile[]> {
 }
 
 export async function saveUser(user: UserProfile): Promise<void> {
+  // Backend validation: strictly require exactly 10 digits without silently truncating
+  if (user.phone) {
+    assertValidPhoneNumber(user.phone, 'Phone number', true);
+  }
+  if (user.parentPhone) {
+    assertValidPhoneNumber(user.parentPhone, 'Phone number', false);
+  }
+  if (user.guardianContact) {
+    assertValidPhoneNumber(user.guardianContact, 'Phone number', false);
+  }
+  if (user.emergencyContact) {
+    assertValidPhoneNumber(user.emergencyContact, 'Phone number', false);
+  }
+  if (user.officialContact) {
+    assertValidPhoneNumber(user.officialContact, 'Phone number', false);
+  }
+
+  const currentAuth = auth?.currentUser;
+  // Security Guard: HODs and non-admins cannot register or overwrite another user's identity or account
+  if (currentAuth && currentAuth.uid && currentAuth.uid !== user.id) {
+    const isCallerAdmin = isAuthorizedDevAdminIdentity(currentAuth.email || '', currentAuth.uid);
+    if (!isCallerAdmin) {
+      throw new Error('Access Denied: Only institutional Administrators can register or modify other user accounts.');
+    }
+  }
+
   const path = `${COLLECTION}/${user.id}`;
   try {
     const docRef = doc(db, COLLECTION, user.id);
@@ -161,6 +189,32 @@ export async function saveUser(user: UserProfile): Promise<void> {
 }
 
 export async function updateUserProfile(userId: string, partial: Partial<UserProfile>): Promise<void> {
+  // Backend validation: strictly require exactly 10 digits without silently truncating
+  if (partial.phone !== undefined && partial.phone !== '') {
+    assertValidPhoneNumber(partial.phone, 'Phone number', true);
+  }
+  if (partial.parentPhone !== undefined && partial.parentPhone !== '') {
+    assertValidPhoneNumber(partial.parentPhone, 'Phone number', false);
+  }
+  if (partial.guardianContact !== undefined && partial.guardianContact !== '') {
+    assertValidPhoneNumber(partial.guardianContact, 'Phone number', false);
+  }
+  if (partial.emergencyContact !== undefined && partial.emergencyContact !== '') {
+    assertValidPhoneNumber(partial.emergencyContact, 'Phone number', false);
+  }
+  if (partial.officialContact !== undefined && partial.officialContact !== '') {
+    assertValidPhoneNumber(partial.officialContact, 'Phone number', false);
+  }
+
+  const currentAuth = auth?.currentUser;
+  // Security Guard: HODs and non-admins cannot modify another user's identity or profile
+  if (currentAuth && currentAuth.uid && currentAuth.uid !== userId) {
+    const isCallerAdmin = isAuthorizedDevAdminIdentity(currentAuth.email || '', currentAuth.uid);
+    if (!isCallerAdmin) {
+      throw new Error('Access Denied: You are not authorized to modify another user\'s profile or identity.');
+    }
+  }
+
   const path = `${COLLECTION}/${userId}`;
   try {
     const docRef = doc(db, COLLECTION, userId);
@@ -175,6 +229,15 @@ export async function updateUserProfile(userId: string, partial: Partial<UserPro
 }
 
 export async function deleteUser(userId: string): Promise<void> {
+  const currentAuth = auth?.currentUser;
+  // Security Guard: Only Administrator can delete user accounts
+  if (currentAuth) {
+    const isCallerAdmin = isAuthorizedDevAdminIdentity(currentAuth.email || '', currentAuth.uid);
+    if (!isCallerAdmin) {
+      throw new Error('Access Denied: Only institutional Administrators are authorized to delete user accounts.');
+    }
+  }
+
   // Institutional Admin Protection: Prevent deletion of Admin accounts at application logic layer
   if (userId === 'u-admin-1') {
     throw new Error('CRITICAL SECURITY VIOLATION: Primary institutional Administrator (u-admin-1) is protected and cannot be deleted.');

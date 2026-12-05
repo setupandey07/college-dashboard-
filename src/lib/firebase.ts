@@ -1,24 +1,33 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer, collection, query, limit, getDocsFromServer } from 'firebase/firestore';
+import { getStorage } from 'firebase/storage';
 import configFile from '../../firebase-applet-config.json';
 
-// Authoritative configuration from firebase-applet-config.json provisioned and verified for this applet
+// Read configuration from environment variables with safe fallback to provisioned configFile
+const env = (import.meta as any).env || {};
+
 export const firebaseConfig = {
-  apiKey: configFile.apiKey,
-  authDomain: configFile.authDomain,
-  projectId: configFile.projectId,
-  storageBucket: configFile.storageBucket,
-  messagingSenderId: configFile.messagingSenderId,
-  appId: configFile.appId,
-  firestoreDatabaseId: configFile.firestoreDatabaseId || '(default)'
+  apiKey: env.VITE_FIREBASE_API_KEY || configFile.apiKey,
+  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN || configFile.authDomain,
+  projectId: env.VITE_FIREBASE_PROJECT_ID || configFile.projectId,
+  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || configFile.storageBucket,
+  messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID || configFile.messagingSenderId,
+  appId: env.VITE_FIREBASE_APP_ID || configFile.appId,
+  firestoreDatabaseId: env.VITE_FIREBASE_DATABASE_ID || configFile.firestoreDatabaseId || '(default)'
 };
+
+// Validate presence of required keys
+if (!firebaseConfig.apiKey || !firebaseConfig.projectId) {
+  console.warn('[Firebase] Warning: Required Firebase configuration (apiKey, projectId) is missing. Check your environment variables.');
+}
 
 const app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
 
 // CRITICAL: Pass databaseId for non-default or custom databases
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+export const storage = getStorage(app);
 
 export async function checkFirestoreAccess(): Promise<{ ok: boolean; permissionDenied: boolean }> {
   try {

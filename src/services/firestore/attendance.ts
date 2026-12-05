@@ -14,7 +14,7 @@ import {
   serverTimestamp
 } from 'firebase/firestore';
 import { db, sanitizeForFirestore } from '../../lib/firebase';
-import { AttendanceSession, StudentSubjectAttendance } from '../../types';
+import { AttendanceSession, StudentSubjectAttendance, PersonalAttendanceRecord } from '../../types';
 import { handleFirestoreError, OperationType } from '../../lib/errors';
 import { logAuditEvent } from './auditLogs';
 import { formatFirestoreDate, compareDatesDesc } from '../../lib/dateUtils';
@@ -90,6 +90,107 @@ export function subscribeStudentAttendanceSummaries(
     (error) => {
       try {
         handleFirestoreError(error, OperationType.LIST, SUMMARIES_COLLECTION);
+      } catch (err: any) {
+        if (onError) onError(err);
+      }
+    }
+  );
+}
+
+/**
+ * Subscribes strictly to the authenticated student's personal attendance summaries.
+ * Enforces database query matching to ensure zero leakage of other students' data.
+ */
+export function subscribePersonalAttendanceSummaries(
+  studentId: string,
+  regId: string | undefined,
+  onData: (summaries: StudentSubjectAttendance[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const sid = (studentId || '').trim();
+  const colRef = collection(db, SUMMARIES_COLLECTION);
+  const q = query(colRef, where('studentId', '==', sid));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs.map(doc => {
+        const data = doc.data();
+        const total = Number(data.totalClasses) || 0;
+        const attended = Number(data.attendedClasses) || 0;
+        const absent = data.absentClasses !== undefined ? Number(data.absentClasses) : Math.max(0, total - attended);
+        const percentage = data.percentage !== undefined ? Number(data.percentage) : (total > 0 ? Number(((attended / total) * 100).toFixed(1)) : 0);
+
+        return {
+          id: doc.id,
+          studentId: data.studentId || '',
+          usn: data.usn || data.studentRoll || '',
+          studentName: data.studentName || '',
+          subjectId: data.subjectId || '',
+          subjectCode: data.subjectCode || '',
+          subjectName: data.subjectName || '',
+          totalClasses: total,
+          attendedClasses: attended,
+          absentClasses: absent,
+          percentage,
+          facultyName: data.facultyName || 'Course Faculty',
+          lastAttended: data.lastAttended || '',
+          status: data.status || (percentage >= 75 ? 'safe' : percentage >= 65 ? 'warning' : 'critical')
+        };
+      }) as StudentSubjectAttendance[];
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, SUMMARIES_COLLECTION);
+      } catch (err: any) {
+        if (onError) onError(err);
+      }
+    }
+  );
+}
+
+/**
+ * Subscribes strictly to the authenticated student's individual lecture records.
+ * Provides personal lecture dates, times, topics, and present/absent statuses.
+ */
+export function subscribePersonalAttendanceRecords(
+  studentId: string,
+  regId: string | undefined,
+  onData: (records: PersonalAttendanceRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const sid = (studentId || '').trim();
+  const colRef = collection(db, RECORDS_COLLECTION);
+  const q = query(colRef, where('studentId', '==', sid));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs.map(doc => {
+        const data = doc.data();
+        return {
+          id: doc.id,
+          sessionId: data.sessionId || '',
+          date: formatFirestoreDate(data.date, typeof data.date === 'string' ? data.date : ''),
+          slot: data.slot || '',
+          subjectId: data.subjectId || '',
+          subjectCode: data.subjectCode || '',
+          subjectName: data.subjectName || '',
+          facultyId: data.facultyId || '',
+          facultyName: data.facultyName || 'Course Faculty',
+          status: data.status || 'present',
+          section: data.section || '',
+          semester: data.semester !== undefined ? Number(data.semester) : undefined,
+          topicCovered: data.topicCovered || ''
+        };
+      }) as PersonalAttendanceRecord[];
+      list.sort((a, b) => compareDatesDesc(a.date, b.date));
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, RECORDS_COLLECTION);
       } catch (err: any) {
         if (onError) onError(err);
       }

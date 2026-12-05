@@ -1,6 +1,7 @@
 /**
- * Phone Number Validation and Normalization Utilities
- * Supports Indian national (10-digit) and standard international (E.164) mobile numbers.
+ * Phone Number Validation and Sanitization Utilities
+ * Strictly enforces exactly 10 numeric digits (0–9) across the entire application.
+ * Blocks alphabets, special characters, spaces, and '+' signs.
  */
 
 export interface PhoneValidationResult {
@@ -9,68 +10,98 @@ export interface PhoneValidationResult {
   normalized?: string;
 }
 
+export const EXACT_PHONE_ERROR_MESSAGE = 'Phone number must be exactly 10 digits.';
+
 /**
- * Strips disallowed characters in real-time as user types or pastes.
- * Allows only numeric digits and a single leading '+' sign.
- * Enforces maximum digit limits to prevent overflowing or pasting garbage.
+ * Checks if a string is strictly 10 numeric digits (0-9).
  */
-export function sanitizePhoneInput(raw: string): string {
-  if (!raw) return '';
-
-  const trimmed = raw.trim();
-  const startsWithPlus = trimmed.startsWith('+');
-
-  // Strip all non-digit characters
-  const digitsOnly = trimmed.replace(/\D/g, '');
-
-  if (startsWithPlus) {
-    // E.164 international format max length is 15 digits (+ and up to 15 digits)
-    const limitedDigits = digitsOnly.slice(0, 15);
-    return `+${limitedDigits}`;
-  } else {
-    // National mobile number: max 10 digits (or 11 if leading zero)
-    return digitsOnly.slice(0, 10);
-  }
+export function isValid10DigitPhone(raw: string | undefined | null): boolean {
+  if (!raw) return false;
+  return /^\d{10}$/.test(raw.trim());
 }
 
 /**
- * KeyDown event handler for phone inputs to prevent non-digit characters at the keyboard level.
- * Allows navigation keys, shortcuts (copy/paste), and single leading '+'.
+ * Strips disallowed characters in real-time as user types or pastes.
+ * Allows ONLY numeric digits (0–9).
+ * Blocks alphabets, special characters, spaces, and '+' signs.
+ * Enforces maximum 10 digits to prevent typing or pasting more than 10 digits.
+ */
+export function sanitizePhoneInput(raw: string): string {
+  if (!raw) return '';
+  // Strip all non-digit characters (including +, spaces, dashes, letters, symbols)
+  const digitsOnly = raw.replace(/\D/g, '');
+  // Prevent more than 10 digits
+  return digitsOnly.slice(0, 10);
+}
+
+/**
+ * KeyDown event handler for phone inputs to prevent non-digit characters at keyboard level.
+ * Allows navigation keys, shortcuts (copy/paste/select all/undo),
+ * and strictly blocks '+', letters, spaces, and other symbols.
+ * Also blocks typing additional digits if already 10 digits (unless text is selected).
  */
 export function handlePhoneKeyDown(e: React.KeyboardEvent<HTMLInputElement>): void {
-  const allowedKeys = ['Backspace', 'Delete', 'Tab', 'Escape', 'Enter', 'ArrowLeft', 'ArrowRight', 'Home', 'End'];
+  const allowedKeys = [
+    'Backspace',
+    'Delete',
+    'Tab',
+    'Escape',
+    'Enter',
+    'ArrowLeft',
+    'ArrowRight',
+    'ArrowUp',
+    'ArrowDown',
+    'Home',
+    'End'
+  ];
   if (allowedKeys.includes(e.key)) return;
+  // Allow Ctrl/Cmd combinations like Ctrl+C, Ctrl+V, Ctrl+A, Ctrl+X, Ctrl+Z
   if (e.ctrlKey || e.metaKey) return;
-  
-  if (e.key === '+') {
-    const input = e.currentTarget;
-    if (input.selectionStart === 0 && !input.value.includes('+')) {
-      return;
-    }
+
+  // Block non-digit keys (0-9 only). Specifically blocks '+', '-', 'e', spaces, letters, etc.
+  if (!/^[0-9]$/.test(e.key)) {
+    e.preventDefault();
+    return;
   }
 
-  if (!/^[0-9]$/.test(e.key)) {
+  // Prevent typing beyond 10 digits if input is already 10 digits and user hasn't selected text to replace
+  const input = e.currentTarget;
+  const currentLength = (input.value || '').length;
+  const selectionStart = input.selectionStart ?? 0;
+  const selectionEnd = input.selectionEnd ?? 0;
+  const isReplacingSelection = selectionStart !== selectionEnd;
+
+  if (currentLength >= 10 && !isReplacingSelection) {
     e.preventDefault();
   }
 }
 
 /**
- * Validates a phone number according to institutional standards:
- * - 10-digit Indian mobile number (optionally prefixed with +91)
- * - Standard international format (10 to 15 digits with country code)
+ * Validates a phone number:
+ * - Must be exactly 10 digits (0–9).
+ * - Blocks +, spaces, letters, and special characters.
+ * - If empty:
+ *    - If required: invalid with error message.
+ *    - If optional: valid with normalized ''.
+ * - Returns error: "Phone number must be exactly 10 digits." (or with fieldLabel prefix if customized)
  */
 export function validatePhoneNumber(
-  raw: string,
+  raw: string | undefined | null,
   fieldLabel = 'Phone number',
   isRequired = true
 ): PhoneValidationResult {
   const trimmed = (raw || '').trim();
 
+  const errorMessage =
+    fieldLabel === 'Phone number'
+      ? EXACT_PHONE_ERROR_MESSAGE
+      : `${fieldLabel} must be exactly 10 digits.`;
+
   if (!trimmed) {
     if (isRequired) {
       return {
         isValid: false,
-        error: `${fieldLabel} is required.`
+        error: errorMessage
       };
     }
     return {
@@ -79,90 +110,31 @@ export function validatePhoneNumber(
     };
   }
 
-  // Check for invalid characters (only digits, spaces, hyphens, and leading + allowed in raw)
-  if (!/^\+?[0-9\s\-]+$/.test(trimmed)) {
+  // Check if it consists of exactly 10 numeric digits
+  if (!/^\d{10}$/.test(trimmed)) {
     return {
       isValid: false,
-      error: `${fieldLabel} can only contain numbers and an optional '+' country code.`
-    };
-  }
-
-  // Clean to digits with optional leading +
-  const cleaned = sanitizePhoneInput(trimmed);
-  const digitsOnly = cleaned.replace(/\D/g, '');
-
-  if (cleaned.startsWith('+')) {
-    // International or +91
-    if (cleaned.startsWith('+91')) {
-      const nationalPart = digitsOnly.slice(2);
-      if (nationalPart.length < 10) {
-        return {
-          isValid: false,
-          error: `${fieldLabel} must have 10 digits after the +91 country code (currently ${nationalPart.length}).`
-        };
-      }
-      if (nationalPart.length > 10) {
-        return {
-          isValid: false,
-          error: `${fieldLabel} cannot exceed 10 digits after +91.`
-        };
-      }
-      if (!/^[6-9]/.test(nationalPart)) {
-        return {
-          isValid: false,
-          error: `${fieldLabel} must start with 6, 7, 8, or 9 for a valid mobile number.`
-        };
-      }
-      return {
-        isValid: true,
-        normalized: `+91 ${nationalPart.slice(0, 5)} ${nationalPart.slice(5)}`
-      };
-    }
-
-    // Other international number
-    if (digitsOnly.length < 10) {
-      return {
-        isValid: false,
-        error: `${fieldLabel} is too short (must be at least 10 digits including country code).`
-      };
-    }
-    if (digitsOnly.length > 15) {
-      return {
-        isValid: false,
-        error: `${fieldLabel} cannot exceed 15 digits (ITU-T E.164).`
-      };
-    }
-
-    return {
-      isValid: true,
-      normalized: cleaned
-    };
-  }
-
-  // Without country code: standard 10-digit number
-  if (digitsOnly.length < 10) {
-    return {
-      isValid: false,
-      error: `${fieldLabel} must be exactly 10 digits (currently ${digitsOnly.length}).`
-    };
-  }
-
-  if (digitsOnly.length > 10) {
-    return {
-      isValid: false,
-      error: `${fieldLabel} cannot exceed 10 digits.`
-    };
-  }
-
-  if (!/^[6-9]/.test(digitsOnly)) {
-    return {
-      isValid: false,
-      error: `${fieldLabel} must begin with digit 6, 7, 8, or 9.`
+      error: errorMessage
     };
   }
 
   return {
     isValid: true,
-    normalized: digitsOnly
+    normalized: trimmed
   };
+}
+
+/**
+ * Backend validator function: throws an error if the phone number is invalid.
+ * Does NOT silently truncate or save incomplete numbers.
+ */
+export function assertValidPhoneNumber(
+  phone: string | undefined | null,
+  fieldName = 'Phone number',
+  isRequired = false
+): void {
+  const res = validatePhoneNumber(phone, fieldName, isRequired);
+  if (!res.isValid) {
+    throw new Error(res.error || EXACT_PHONE_ERROR_MESSAGE);
+  }
 }

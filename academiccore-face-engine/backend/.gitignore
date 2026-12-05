@@ -1,0 +1,21 @@
+# Python virtual environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local environment files & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local logs & databases
+*.log
+*.db
+*.sqlite3

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   Users,
   BookOpenCheck,
@@ -28,6 +28,8 @@ import {
   AcademicExcellenceIllustration
 } from '../common/AcademicIllustrations';
 import { MetricValueSkeleton } from '../common/LoadingSkeleton';
+import { useDynamicGreeting } from '../../lib/dynamicGreeting';
+import { getUnifiedStudents } from '../../lib/studentCalculations';
 
 interface HodDashboardProps {
   onNavigate: (tab: NavTab) => void;
@@ -54,23 +56,32 @@ export const HodDashboard: React.FC<HodDashboardProps> = ({ onNavigate }) => {
   const userDeptCode = (currentUser?.departmentCode || '').toUpperCase().trim();
   const userDeptName = (currentUser?.department || '').toLowerCase().trim();
 
+  const isHodAssigned = Boolean(
+    userDeptCode &&
+    userDeptCode !== 'UNASSIGNED' &&
+    userDeptName &&
+    userDeptName !== 'unassigned department'
+  );
+
   // Find department strictly matching currentUser's department (NO CSE fallback)
   const myDept = departments.find(
-    d => (userDeptCode && d.code.toUpperCase().trim() === userDeptCode) ||
-         (userDeptName && d.name.toLowerCase().trim() === userDeptName)
+    d => (isHodAssigned && d.code.toUpperCase().trim() === userDeptCode) ||
+         (isHodAssigned && d.name.toLowerCase().trim() === userDeptName)
   ) || null;
 
-  const deptCode = myDept?.code || userDeptCode || 'DEPT';
-  const deptName = myDept?.name || currentUser.department || `${deptCode} Department`;
+  const deptCode = myDept?.code || (isHodAssigned ? userDeptCode : 'UNASSIGNED');
+  const deptName = myDept?.name || (isHodAssigned ? (currentUser.department || `${deptCode} Department`) : 'Unassigned Department');
 
   const deptSections = sections.filter(
     s =>
       s.status !== 'inactive' &&
+      isHodAssigned &&
       ((deptCode && s.departmentCode?.toUpperCase() === deptCode) || (myDept && s.departmentId === myDept.id))
   );
   const classCount = deptSections.length;
 
   const deptSubjects = subjects.filter(s => {
+    if (!isHodAssigned) return false;
     const sDeptCode = (s.departmentCode || '').toUpperCase().trim();
     const sDeptName = (s.department || '').toLowerCase().trim();
     return (deptCode && sDeptCode === deptCode) || (deptName && sDeptName === deptName.toLowerCase());
@@ -91,13 +102,21 @@ export const HodDashboard: React.FC<HodDashboardProps> = ({ onNavigate }) => {
   );
   const facultyCount = deptFacultyUsers.length;
 
-  // Dynamic student count strictly for this department from students and users
-  const sIds = new Set<string>();
-  users.filter(u => u.role === 'student' && ((deptCode && u.departmentCode?.toUpperCase() === deptCode) || (deptName && u.department?.toLowerCase() === deptName.toLowerCase())))
-    .forEach(u => sIds.add(u.id));
-  students.filter(s => (deptName && s.departmentName?.toLowerCase().includes(deptName.toLowerCase())) || (deptCode && (s.departmentId?.includes(deptCode) || s.departmentName?.includes(deptCode))))
-    .forEach(s => sIds.add(s.userId || s.id));
-  const studentCount = sIds.size;
+  // Dynamic student count strictly for this department from authoritative database
+  const allUnifiedStudents = useMemo(() => {
+    return getUnifiedStudents(students, users, departments);
+  }, [students, users, departments]);
+
+  const studentCount = allUnifiedStudents.filter(st => {
+    const sCode = (st.departmentCode || '').toUpperCase().trim();
+    const sName = (st.departmentName || '').toLowerCase().trim();
+    const dCodeUpper = (deptCode || '').toUpperCase().trim();
+    const dNameLower = (deptName || '').toLowerCase().trim();
+    return (
+      (dCodeUpper && sCode === dCodeUpper) ||
+      (dNameLower && (sName.includes(dNameLower) || dNameLower.includes(sName)))
+    );
+  }).length;
 
   // Overloaded faculty count
   const overloadedCount = deptWorkloads.filter(w => w.status === 'overload').length;
@@ -124,24 +143,37 @@ export const HodDashboard: React.FC<HodDashboardProps> = ({ onNavigate }) => {
     a => a.targetAudience === 'all' || a.targetAudience === 'faculty' || (a.department && a.department.toLowerCase().includes(deptCode.toLowerCase()))
   );
 
-  const getTimeGreeting = () => {
-    const hour = new Date().getHours();
-    if (hour < 12) return 'Good Morning';
-    if (hour < 17) return 'Good Afternoon';
-    return 'Good Evening';
-  };
-
-  const userDisplayName = currentUser?.name ? currentUser.name.split(' ')[0] : 'Head of Department';
+  // Dynamic greeting based on real device local time
+  const { emoji: greetingEmoji, greeting: greetingText, displayName: userDisplayName } = useDynamicGreeting(
+    currentUser,
+    'Head of Department'
+  );
 
   return (
     <div className="space-y-6">
+      {/* Unassigned HOD Warning Banner */}
+      {!isHodAssigned && (
+        <div className="bg-amber-50/80 border border-amber-300 rounded-2xl p-6 text-center shadow-xs">
+          <div className="w-12 h-12 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto mb-3 shadow-xs">
+            <AlertTriangle className="w-6 h-6 text-amber-600" />
+          </div>
+          <h2 className="text-base font-bold text-slate-900">Department Assignment Required</h2>
+          <p className="text-xs text-slate-600 mt-2 max-w-lg mx-auto leading-relaxed">
+            You are signed in as Head of Department (HOD), but your account has not yet been linked to an official academic department by the Institutional Administrator.
+          </p>
+          <p className="text-[11px] text-slate-500 mt-1.5">
+            Please ask the Administrator to assign your designated discipline (e.g., EEE, CSE, ECE) to view your department's analytics, courses, and student rosters.
+          </p>
+        </div>
+      )}
+
       {/* 1. Official HOD Department Command Banner */}
       <div className="bg-gradient-to-r from-[#EBF5EF] via-[#EDF6F1] to-[#E5F2EA] border border-[#DCEBE2] rounded-2xl p-6 sm:p-7 relative overflow-hidden flex flex-col md:flex-row md:items-center justify-between gap-6 shadow-xs">
         <div className="z-10 max-w-xl">
           <div className="flex items-center gap-3">
-            <span className="text-3xl animate-bounce">👋</span>
+            <span className="text-3xl animate-bounce">{greetingEmoji}</span>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-[#14382C] tracking-tight">
-              {getTimeGreeting()}, {userDisplayName}
+              {greetingText}{userDisplayName ? `, ${userDisplayName}` : ''}
             </h1>
           </div>
           <div className="flex items-center gap-2 mt-2 flex-wrap">
@@ -225,9 +257,9 @@ export const HodDashboard: React.FC<HodDashboardProps> = ({ onNavigate }) => {
           <ChevronRight className="w-4 h-4 text-[#8AA79A] group-hover:text-[#1B8B67] group-hover:translate-x-0.5 transition-all" />
         </div>
 
-        {/* Card 3: Department Attendance */}
+        {/* Card 3: Department Attendance (Reports & Analytics) */}
         <div
-          onClick={() => onNavigate('attendance')}
+          onClick={() => onNavigate('reports')}
           className="bg-white rounded-2xl p-5 border border-[#D9E6DE] hover:border-[#1B8B67] hover:shadow-md transition-all cursor-pointer group flex items-center justify-between"
         >
           <div className="flex items-center gap-4">
@@ -379,9 +411,9 @@ export const HodDashboard: React.FC<HodDashboardProps> = ({ onNavigate }) => {
                 <ChevronRight className="w-3.5 h-3.5 text-[#8AA79A] group-hover:text-[#1B8B67] group-hover:translate-x-0.5 transition-all" />
               </div>
 
-              {/* Card 4: Marks & CIA Evaluation */}
+              {/* Card 4: Marks & CIA Evaluation (Reports & Analytics) */}
               <div
-                onClick={() => onNavigate('marks')}
+                onClick={() => onNavigate('reports')}
                 className="p-3.5 rounded-xl border border-[#D9E6DE] hover:border-[#1B8B67] hover:bg-[#F9FCFA] transition-all cursor-pointer group flex items-center justify-between"
               >
                 <div className="flex items-center gap-3">
@@ -603,9 +635,9 @@ export const HodDashboard: React.FC<HodDashboardProps> = ({ onNavigate }) => {
                 <ChevronRight className="w-3.5 h-3.5 text-[#8AA79A] group-hover:translate-x-0.5 transition-transform" />
               </button>
 
-              {/* 4. Monitor Attendance */}
+              {/* 4. Monitor Attendance (Reports & Analytics) */}
               <button
-                onClick={() => onNavigate('attendance')}
+                onClick={() => onNavigate('reports')}
                 className="w-full py-2.5 px-4 rounded-xl border border-[#D9E6DE] bg-white hover:bg-[#F4F8F6] text-[#14382C] flex items-center justify-between font-semibold text-xs transition-colors cursor-pointer group"
               >
                 <div className="flex items-center gap-2.5">

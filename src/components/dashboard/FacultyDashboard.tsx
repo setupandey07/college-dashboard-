@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   CalendarCheck,
   BookOpenCheck,
@@ -15,22 +15,39 @@ import {
   Send,
   ArrowRight,
   TrendingUp,
-  FileText
+  FileText,
+  Megaphone,
+  Download,
+  BookOpen,
+  DoorOpen,
+  GraduationCap,
+  Plus
 } from 'lucide-react';
 import { useAcademicData } from '../../context/AcademicDataContext';
 import { useAuth } from '../../context/AuthContext';
 import { NavTab } from '../layout/Sidebar';
 import { filterQueriesForUser } from '../../lib/queryPrivacy';
-import { TimetableDay, DEFAULT_TIMETABLE_SLOTS } from '../../services/firestore';
+import { FacultySubjectSelectionModal } from './FacultySubjectSelectionModal';
+import { getUnifiedStudents, getClassroomStudentCount } from '../../lib/studentCalculations';
+import {
+  filterAnnouncementsForUser,
+  getUnreadCircularsCount,
+  getReadCircularIds,
+  markCircularRead,
+  downloadCircularAttachment
+} from '../../lib/announcementUtils';
+import { TimetableDay, DEFAULT_TIMETABLE_SLOTS, normalizeTimetableSlots } from '../../services/firestore';
+import { getAllocatedSubjectsForTeacher } from '../../lib/subjectSecurity';
 import {
   CampusHeroIllustration,
   SmartTechBooksIllustration,
   AcademicExcellenceIllustration
 } from '../common/AcademicIllustrations';
 import { MetricValueSkeleton } from '../common/LoadingSkeleton';
+import { useDynamicGreeting } from '../../lib/dynamicGreeting';
 
 interface FacultyDashboardProps {
-  onNavigate: (tab: NavTab) => void;
+  onNavigate: (tab: NavTab, options?: { subjectId?: string }) => void;
   onOpenAiAssistant: () => void;
 }
 
@@ -41,6 +58,10 @@ export const FacultyDashboard: React.FC<FacultyDashboardProps> = ({
   const { currentUser, actualRole, isSimulatingRole } = useAuth();
   const {
     subjects,
+    departments,
+    sections,
+    students,
+    users,
     queries,
     attendanceSessions,
     announcements,
@@ -49,38 +70,20 @@ export const FacultyDashboard: React.FC<FacultyDashboardProps> = ({
     errorState
   } = useAcademicData();
 
+  const [isSubjectSelectionOpen, setIsSubjectSelectionOpen] = useState(false);
+
   const isRealFaculty = actualRole === 'faculty';
 
-  // Strict User Isolation: Filter subjects assigned to current user with strict department isolation
-  const userAssignedIds = currentUser.assignedSubjectIds || (currentUser.assignedSubjectId ? [currentUser.assignedSubjectId] : []);
-  const userDeptCode = (currentUser.departmentCode || '').toUpperCase();
-  const userDeptName = (currentUser.department || '').toLowerCase();
+  // Real-time unified student records for authentic classroom student counts
+  const unifiedStudents = useMemo(() => {
+    return getUnifiedStudents(students, users, departments);
+  }, [students, users, departments]);
 
-  const mySubjects = subjects.filter(s => {
-    // 1. Department isolation
-    if (userDeptCode && s.departmentCode && s.departmentCode.toUpperCase() !== userDeptCode) {
-      return false;
-    }
-    if (userDeptName && s.department && s.department.toLowerCase() !== userDeptName && !s.departmentCode) {
-      return false;
-    }
-
-    // 2. Explicit assigned IDs
-    if (userAssignedIds.length > 0) {
-      return userAssignedIds.includes(s.id);
-    }
-
-    // 3. Fallback to facultyId or facultyName match only if assignedSubjectIds not defined
-    if (s.facultyId === currentUser.id) return true;
-    if (s.facultyName && currentUser.name && (
-      s.facultyName.toLowerCase().includes(currentUser.name.toLowerCase()) ||
-      currentUser.name.toLowerCase().includes(s.facultyName.toLowerCase())
-    )) {
-      return true;
-    }
-
-    return false;
-  });
+  // Authoritative Faculty-Subject Assignments (Strict ID and assignment verification)
+  const mySubjects = useMemo(
+    () => getAllocatedSubjectsForTeacher(currentUser, subjects, departments),
+    [currentUser, subjects, departments]
+  );
 
   const activeSubjects = mySubjects;
 
@@ -95,6 +98,109 @@ export const FacultyDashboard: React.FC<FacultyDashboardProps> = ({
     (acc, s) => acc + (s.type === 'lab' ? 3 : (s.credits ? Math.max(3, s.credits) : 3)),
     0
   );
+
+  // Authoritative Teaching Classrooms derived from teachingAssignments and assigned subjects
+  const teachingClassrooms = useMemo(() => {
+    const list: {
+      key: string;
+      subjectId: string;
+      subjectCode: string;
+      subjectName: string;
+      departmentCode: string;
+      academicYear: string;
+      yearNumber: number;
+      semester: number;
+      section: string;
+      studentCount: number;
+    }[] = [];
+    const seen = new Set<string>();
+
+    // 1. From saved teachingAssignments array
+    if (Array.isArray(currentUser?.teachingAssignments) && currentUser.teachingAssignments.length > 0) {
+      currentUser.teachingAssignments.forEach(ta => {
+        const secNorm = ta.section === 'Section B' ? 'Section B' : 'Section A';
+        const key = `${ta.subjectId || ta.subjectCode}_${ta.semester}_${secNorm}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          const matchedSub = subjects.find(s => s.id === ta.subjectId || s.code === ta.subjectCode);
+          const yrNum = Math.ceil((ta.semester || 3) / 2);
+          const dept = ta.departmentCode || matchedSub?.departmentCode || currentUser.departmentCode || 'EEE';
+          const count = getClassroomStudentCount(unifiedStudents, dept, yrNum, ta.semester, secNorm);
+          list.push({
+            key,
+            subjectId: matchedSub?.id || ta.subjectId,
+            subjectCode: matchedSub?.code || ta.subjectCode,
+            subjectName: matchedSub?.name || ta.subjectName,
+            departmentCode: dept,
+            academicYear: ta.academicYear || `${yrNum}${yrNum === 1 ? 'st' : yrNum === 2 ? 'nd' : yrNum === 3 ? 'rd' : 'th'} Year`,
+            yearNumber: yrNum,
+            semester: ta.semester || 3,
+            section: secNorm,
+            studentCount: count
+          });
+        }
+      });
+    }
+
+    // 2. Fallback / supplement: from activeSubjects (direct faculty or sectionFaculty)
+    activeSubjects.forEach(sub => {
+      // If subject has sectionFaculty for this user
+      if (sub.sectionFaculty) {
+        Object.entries(sub.sectionFaculty).forEach(([secKey, assignment]) => {
+          if (assignment?.facultyId === currentUser?.id) {
+            const secNorm = secKey.includes('B') ? 'Section B' : 'Section A';
+            const sem = sub.semester || 3;
+            const key = `${sub.id}_${sem}_${secNorm}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              const yrNum = Math.ceil(sem / 2);
+              const dept = sub.departmentCode || currentUser.departmentCode || 'EEE';
+              const count = getClassroomStudentCount(unifiedStudents, dept, yrNum, sem, secNorm);
+              list.push({
+                key,
+                subjectId: sub.id,
+                subjectCode: sub.code,
+                subjectName: sub.name,
+                departmentCode: dept,
+                academicYear: sub.academicYear || `${yrNum}${yrNum === 1 ? 'st' : yrNum === 2 ? 'nd' : yrNum === 3 ? 'rd' : 'th'} Year`,
+                yearNumber: yrNum,
+                semester: sem,
+                section: secNorm,
+                studentCount: count
+              });
+            }
+          }
+        });
+      }
+
+      // If directly assigned to subject
+      if (!Array.from(seen).some(k => k.startsWith(`${sub.id}_`))) {
+        const sem = sub.semester || 3;
+        const defaultSec = currentUser?.assignedSection === 'Section B' ? 'Section B' : 'Section A';
+        const key = `${sub.id}_${sem}_${defaultSec}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          const yrNum = Math.ceil(sem / 2);
+          const dept = sub.departmentCode || currentUser.departmentCode || 'EEE';
+          const count = getClassroomStudentCount(unifiedStudents, dept, yrNum, sem, defaultSec);
+          list.push({
+            key,
+            subjectId: sub.id,
+            subjectCode: sub.code,
+            subjectName: sub.name,
+            departmentCode: dept,
+            academicYear: sub.academicYear || `${yrNum}${yrNum === 1 ? 'st' : yrNum === 2 ? 'nd' : yrNum === 3 ? 'rd' : 'th'} Year`,
+            yearNumber: yrNum,
+            semester: sem,
+            section: defaultSec,
+            studentCount: count
+          });
+        }
+      }
+    });
+
+    return list;
+  }, [currentUser, activeSubjects, subjects, unifiedStudents]);
 
   // Canonical Database Timetable Integration: Synchronize strictly with Firestore timetables
   const dayNames: TimetableDay[] = ['Monday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Monday'];
@@ -111,6 +217,8 @@ export const FacultyDashboard: React.FC<FacultyDashboardProps> = ({
     status: 'conducted' | 'upcoming';
   }[] = [];
 
+  const handledLabGroups = new Set<string>();
+
   timetables.forEach((tt) => {
     const daySchedule = tt.schedule?.[currentWeekDay];
     if (!daySchedule) return;
@@ -124,7 +232,35 @@ export const FacultyDashboard: React.FC<FacultyDashboardProps> = ({
         activeSubjects.some(s => s.id === cell.subjectId || s.code === cell.subjectCode);
 
       if (isMyCell) {
-        const slotConfig = (tt.slotsConfig || DEFAULT_TIMETABLE_SLOTS).find(s => s.id === slotId);
+        if (cell.labGroupId) {
+          const groupKey = `${tt.sectionId || tt.id}-${cell.labGroupId}`;
+          if (handledLabGroups.has(groupKey)) return;
+          handledLabGroups.add(groupKey);
+
+          const timeLabel = cell.timeRange
+            ? `${cell.timeRange} (Periods ${cell.occupiedPeriods ? cell.occupiedPeriods.join(', ') : '1–3'} • Lab Practical)`
+            : '3-Period Lab Practical';
+
+          const todayDateStr = new Date().toISOString().split('T')[0];
+          const isConducted = attendanceSessions.some(
+            sess =>
+              (sess.subjectId === cell.subjectId || sess.subjectCode === cell.subjectCode) &&
+              sess.date === todayDateStr
+          );
+
+          databaseSlots.push({
+            id: `tt-${tt.sectionId}-${slotId}`,
+            subjectCode: cell.subjectCode,
+            subjectName: `${cell.subjectName} (Continuous Lab Practical)`,
+            slot: timeLabel,
+            room: cell.roomNumber || cell.room || 'Laboratory',
+            section: `${tt.departmentCode} Yr ${tt.academicYear} - Sec ${tt.sectionName}`,
+            status: isConducted ? 'conducted' : 'upcoming'
+          });
+          return;
+        }
+
+        const slotConfig = normalizeTimetableSlots(tt.slotsConfig).find(s => s.id === slotId);
         const timeLabel = slotConfig ? `${slotConfig.timeRange} (${slotConfig.label})` : slotId;
 
         // Check if attendance session was already recorded for this subject today
@@ -160,19 +296,16 @@ export const FacultyDashboard: React.FC<FacultyDashboardProps> = ({
       )
     : 0;
 
-  // Faculty circulars
-  const facultyAnnouncements = announcements.filter(
-    a => a.targetAudience === 'all' || a.targetAudience === 'faculty'
+  // Faculty circulars filtered by role, audience & department isolation
+  const facultyAnnouncements = filterAnnouncementsForUser(announcements, currentUser, 'faculty');
+  const readCircularIds = getReadCircularIds(currentUser?.id);
+  const unreadFacultyCircularsCount = getUnreadCircularsCount(announcements, currentUser, 'faculty');
+
+  // Dynamic greeting based on real device local time
+  const { emoji: greetingEmoji, greeting: greetingText, displayName: userDisplayName } = useDynamicGreeting(
+    currentUser,
+    'Professor'
   );
-
-  const getTimeGreeting = () => {
-    const hour = new Date().getHours();
-    if (hour < 12) return 'Good Morning';
-    if (hour < 17) return 'Good Afternoon';
-    return 'Good Evening';
-  };
-
-  const userDisplayName = currentUser?.name ? currentUser.name.split(' ')[0] : 'Professor';
 
   return (
     <div className="space-y-6">
@@ -201,9 +334,9 @@ export const FacultyDashboard: React.FC<FacultyDashboardProps> = ({
       <div className="bg-gradient-to-r from-[#EBF5EF] via-[#EDF6F1] to-[#E5F2EA] border border-[#DCEBE2] rounded-2xl p-6 sm:p-7 relative overflow-hidden flex flex-col md:flex-row md:items-center justify-between gap-6 shadow-xs">
         <div className="z-10 max-w-xl">
           <div className="flex items-center gap-3">
-            <span className="text-3xl animate-bounce">👋</span>
+            <span className="text-3xl animate-bounce">{greetingEmoji}</span>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-[#14382C] tracking-tight">
-              {getTimeGreeting()}, {userDisplayName}
+              {greetingText}{userDisplayName ? `, ${userDisplayName}` : ''}
             </h1>
           </div>
           <div className="flex items-center gap-2 mt-2 flex-wrap">
@@ -249,7 +382,7 @@ export const FacultyDashboard: React.FC<FacultyDashboardProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {/* Card 1: Allocated Courses */}
         <div
-          onClick={() => onNavigate('syllabus')}
+          onClick={() => onNavigate('allocated_courses')}
           className="bg-white rounded-2xl p-5 border border-[#D9E6DE] hover:border-[#1B8B67] hover:shadow-md transition-all cursor-pointer group flex items-center justify-between"
         >
           <div className="flex items-center gap-4">
@@ -350,6 +483,143 @@ export const FacultyDashboard: React.FC<FacultyDashboardProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left Column (2 Cols) */}
         <div className="lg:col-span-2 space-y-6">
+          {/* PRIMARY: My Subjects & Classrooms */}
+          <div className="bg-white rounded-2xl border border-[#D9E6DE] p-5 shadow-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3.5 border-b border-[#EAF0EC] gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-[#E0F3E8] text-[#1B8B67] flex items-center justify-center">
+                  <GraduationCap className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-sm font-bold text-[#14382C]">My Subjects & Classrooms</h2>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#E0F3E8] text-[#1B8B67] border border-[#C6E4D2]">
+                      {teachingClassrooms.length} Active Classroom{teachingClassrooms.length === 1 ? '' : 's'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#527568] mt-0.5">
+                    Authorized teaching allocations, enrolled student rosters, and quick classroom management
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('allocated_courses')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-[#14382C] bg-[#EBF3EE] hover:bg-[#DEECE2] border border-[#D9E6DE] transition-all cursor-pointer shrink-0"
+                >
+                  <span>View All Courses</span>
+                  <ChevronRight className="w-3.5 h-3.5 text-[#1B8B67]" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsSubjectSelectionOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-white bg-[#1B8B67] hover:bg-[#167557] transition-all shadow-xs cursor-pointer active:scale-95 shrink-0 self-start sm:self-auto"
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>Select My Subjects</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-4">
+              {teachingClassrooms.length === 0 ? (
+                <div className="p-8 text-center rounded-xl border border-dashed border-[#CBD5E1] bg-[#FAFCFB]">
+                  <BookOpen className="w-9 h-9 text-[#8AA79A] mx-auto mb-2.5" />
+                  <p className="text-sm font-bold text-[#14382C]">No teaching subjects selected yet</p>
+                  <p className="text-xs text-[#527568] mt-1 max-w-md mx-auto leading-relaxed">
+                    Select the courses, academic semesters, and sections (Section A & B) you teach to automatically configure your classroom cards, attendance, and marks.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setIsSubjectSelectionOpen(true)}
+                    className="mt-3.5 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-[#1B8B67] hover:bg-[#167557] transition-all shadow-xs cursor-pointer active:scale-95"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Select My Subjects</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  {teachingClassrooms.map(room => (
+                    <div
+                      key={room.key}
+                      className="p-4 rounded-xl border border-[#D9E6DE] bg-[#F9FCFA] hover:border-[#1B8B67] transition-all space-y-3 shadow-2xs group flex flex-col justify-between"
+                    >
+                      <div
+                        onClick={() => onNavigate('allocated_courses', { subjectId: room.subjectId })}
+                        className="cursor-pointer"
+                        title="Open course details"
+                      >
+                        <div className="flex items-center justify-between gap-2 flex-wrap mb-1.5">
+                          <span className="font-mono font-bold text-xs text-[#14382C] bg-[#EBF3EE] px-2 py-0.5 rounded border border-[#D9E6DE]">
+                            {room.subjectCode}
+                          </span>
+                          <span className="text-[11px] font-bold text-[#1B8B67] bg-[#E0F3E8] px-2 py-0.5 rounded-full border border-[#C6E4D2]">
+                            {room.section}
+                          </span>
+                          <span className="text-[10px] font-semibold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200">
+                            Sem {room.semester} • {room.academicYear}
+                          </span>
+                        </div>
+
+                        <h3 className="font-bold text-[#14382C] text-xs line-clamp-1 group-hover:text-[#1B8B67] transition-colors">
+                          {room.subjectName}
+                        </h3>
+
+                        <div className="flex items-center gap-2 text-[11px] text-[#527568] mt-1">
+                          <Users className="w-3.5 h-3.5 text-[#1B8B67]" />
+                          <span className="font-semibold text-slate-800">
+                            {room.studentCount} Student{room.studentCount === 1 ? '' : 's'} Enrolled
+                          </span>
+                          <span>•</span>
+                          <span>{room.departmentCode}</span>
+                        </div>
+                      </div>
+
+                      {/* Classroom Action Toolbar */}
+                      <div className="pt-2 border-t border-[#EAF0EC] grid grid-cols-2 gap-1.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => onNavigate('attendance')}
+                          className="py-1.5 px-2 rounded-lg bg-[#EBF3EE] hover:bg-[#DEECE2] text-[#14382C] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          <CalendarCheck className="w-3 h-3 text-[#1B8B67]" />
+                          <span>Attendance</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onNavigate('marks')}
+                          className="py-1.5 px-2 rounded-lg bg-[#E0F2FE] hover:bg-[#BAE6FD] text-[#0369A1] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          <Award className="w-3 h-3 text-[#0284C7]" />
+                          <span>Enter Marks</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onNavigate('syllabus', { subjectId: room.subjectId })}
+                          className="py-1.5 px-2 rounded-lg border border-[#D9E6DE] hover:bg-white text-slate-700 font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          <BookOpenCheck className="w-3 h-3 text-slate-600" />
+                          <span>Syllabus</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onNavigate('allocated_courses', { subjectId: room.subjectId })}
+                          className="py-1.5 px-2 rounded-lg border border-[#D9E6DE] hover:bg-white text-[#1B8B67] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          <BookOpen className="w-3 h-3 text-[#1B8B67]" />
+                          <span>Course Details</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
           {/* A. Today's Academic Schedule */}
           <div className="bg-white rounded-2xl border border-[#D9E6DE] p-5 shadow-xs">
             <div className="flex items-center justify-between pb-3 border-b border-[#EAF0EC]">
@@ -448,7 +718,11 @@ export const FacultyDashboard: React.FC<FacultyDashboardProps> = ({
                     : 0;
 
                   return (
-                    <div key={sub.id} className="p-3.5 rounded-xl bg-[#F9FCFA] border border-[#D9E6DE] text-xs">
+                    <div
+                      key={sub.id}
+                      onClick={() => onNavigate('syllabus', { subjectId: sub.id })}
+                      className="p-3.5 rounded-xl bg-[#F9FCFA] border border-[#D9E6DE] hover:border-[#1B8B67] text-xs cursor-pointer transition-colors"
+                    >
                       <div className="flex items-center justify-between font-bold text-[#14382C] mb-1.5">
                         <span className="truncate max-w-[220px]">{sub.code}: {sub.name}</span>
                         <span className="text-[#1B8B67] font-mono">{pct}%</span>
@@ -567,6 +841,36 @@ export const FacultyDashboard: React.FC<FacultyDashboardProps> = ({
                 </div>
                 <ChevronRight className="w-3.5 h-3.5 text-[#8AA79A] group-hover:translate-x-0.5 transition-transform" />
               </button>
+
+              {/* 5. Circulars & Official Notices */}
+              <button
+                onClick={() => onNavigate('announcements')}
+                className="w-full py-2.5 px-4 rounded-xl border border-[#D9E6DE] bg-white hover:bg-[#F4F8F6] text-[#14382C] flex items-center justify-between font-semibold text-xs transition-colors cursor-pointer group"
+              >
+                <div className="flex items-center gap-2.5">
+                  <Megaphone className="w-4 h-4 text-[#1B8B67]" />
+                  <span>Circulars & Senate Notices</span>
+                  {unreadFacultyCircularsCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-[#E0F3E8] text-[#1B8B67] border border-[#C6E4D2]">
+                      {unreadFacultyCircularsCount} New
+                    </span>
+                  )}
+                </div>
+                <ChevronRight className="w-3.5 h-3.5 text-[#8AA79A] group-hover:translate-x-0.5 transition-transform" />
+              </button>
+
+              {/* 6. Select Teaching Subjects */}
+              <button
+                type="button"
+                onClick={() => setIsSubjectSelectionOpen(true)}
+                className="w-full py-2.5 px-4 rounded-xl border border-[#D9E6DE] bg-white hover:bg-[#F4F8F6] text-[#14382C] flex items-center justify-between font-semibold text-xs transition-colors cursor-pointer group"
+              >
+                <div className="flex items-center gap-2.5">
+                  <BookOpen className="w-4 h-4 text-[#1B8B67]" />
+                  <span>Select My Teaching Subjects</span>
+                </div>
+                <ChevronRight className="w-3.5 h-3.5 text-[#8AA79A] group-hover:translate-x-0.5 transition-transform" />
+              </button>
             </div>
           </div>
 
@@ -574,10 +878,15 @@ export const FacultyDashboard: React.FC<FacultyDashboardProps> = ({
           <div className="bg-white rounded-2xl border border-[#D9E6DE] p-5 shadow-xs">
             <div className="flex items-center justify-between pb-3 border-b border-[#EAF0EC]">
               <div className="flex items-center gap-2">
-                <FileText className="w-4 h-4 text-[#1B8B67]" />
+                <Megaphone className="w-4 h-4 text-[#1B8B67]" />
                 <h3 className="text-xs font-bold text-[#14382C] uppercase tracking-wider">
                   Academic Circulars
                 </h3>
+                {unreadFacultyCircularsCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-[#E0F3E8] text-[#1B8B67] border border-[#C6E4D2]">
+                    {unreadFacultyCircularsCount} New
+                  </span>
+                )}
               </div>
               <button
                 onClick={() => onNavigate('announcements')}
@@ -589,17 +898,62 @@ export const FacultyDashboard: React.FC<FacultyDashboardProps> = ({
 
             <div className="space-y-3 mt-3">
               {facultyAnnouncements.length === 0 ? (
-                <p className="text-xs text-[#6F8B7F] italic text-center py-4">No active circulars.</p>
+                <p className="text-xs text-[#6F8B7F] italic text-center py-4">No active circulars for your department.</p>
               ) : (
-                facultyAnnouncements.slice(0, 3).map(item => (
-                  <div key={item.id} className="p-3 rounded-xl bg-[#F9FCFA] border border-[#D9E6DE] text-xs">
-                    <span className="text-[9px] font-bold uppercase text-[#1B8B67] block">
-                      {item.category} • {item.date}
-                    </span>
-                    <p className="font-bold text-[#14382C] mt-0.5 line-clamp-1">{item.title}</p>
-                    <p className="text-[11px] text-[#527568] mt-1 line-clamp-2">{item.content}</p>
-                  </div>
-                ))
+                facultyAnnouncements.slice(0, 3).map(item => {
+                  const isRead = readCircularIds.has(item.id);
+                  const validityText = item.validUntil || item.deadline;
+
+                  return (
+                    <div
+                      key={item.id}
+                      onClick={() => {
+                        markCircularRead(currentUser?.id, item.id);
+                        onNavigate('announcements');
+                      }}
+                      className={`p-3 rounded-xl border text-xs cursor-pointer transition-all hover:border-[#1B8B67] hover:shadow-2xs ${
+                        !isRead ? 'bg-[#EBF5EF]/60 border-[#C7E3D3]' : 'bg-[#F9FCFA] border-[#D9E6DE]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1 mb-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {!isRead && (
+                            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" title="Unread Notice" />
+                          )}
+                          <span className="text-[9px] font-bold uppercase text-[#1B8B67]">
+                            {item.category} • {item.date}
+                          </span>
+                        </div>
+                        {validityText && (
+                          <span className="text-[9px] font-medium text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200">
+                            Valid: {validityText}
+                          </span>
+                        )}
+                      </div>
+
+                      <p className="font-bold text-[#14382C] mt-0.5 line-clamp-1">{item.title}</p>
+                      <p className="text-[11px] text-[#527568] mt-1 line-clamp-2 leading-relaxed">{item.content}</p>
+
+                      {(item.attachmentName || item.attachmentUrl) && (
+                        <div className="mt-2 pt-2 border-t border-[#E8F0EB] flex items-center justify-between">
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              downloadCircularAttachment(item);
+                              markCircularRead(currentUser?.id, item.id);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-white hover:bg-emerald-50 border border-[#D9E6DE] text-[10px] font-semibold text-[#14382C] hover:text-[#1B8B67] transition-colors cursor-pointer"
+                          >
+                            <FileText className="w-3 h-3 text-[#1B8B67]" />
+                            <span className="truncate max-w-[140px]">{item.attachmentName || 'Attachment.pdf'}</span>
+                            <Download className="w-2.5 h-2.5 text-[#527568]" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
               )}
             </div>
           </div>
@@ -619,6 +973,12 @@ export const FacultyDashboard: React.FC<FacultyDashboardProps> = ({
           <span>🌱</span>
         </div>
       </footer>
+
+      {/* Faculty Teaching Subject & Classroom Selection Modal */}
+      <FacultySubjectSelectionModal
+        isOpen={isSubjectSelectionOpen}
+        onClose={() => setIsSubjectSelectionOpen(false)}
+      />
     </div>
   );
 };

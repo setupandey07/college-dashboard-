@@ -1,0 +1,52 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // Default-deny safety net for unmapped paths
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // Helper functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // 1. Attendance session class photo evidence
+    // Uploaded by faculty during attendance sessions; readable by authenticated academic staff/students
+    match /attendance_evidence/{evidenceId} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn()
+        && request.resource.size < 10 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+      allow delete: if isSignedIn();
+    }
+
+    // 2. Unit study notes and syllabus learning materials
+    // Accessible across departments and classrooms to authenticated students and faculty
+    match /unit_notes/{departmentId}/{classroomId}/{subjectId}/{unitId}/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn()
+        && request.resource.size < 25 * 1024 * 1024;
+      allow delete: if isSignedIn();
+    }
+
+    // 3. NAAC / NBA Accreditation and internal audit documentation
+    // Institutional compliance and criterion verification documents
+    match /accreditation_evidence/{department}/{cycleId}/{criterionId}/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn()
+        && request.resource.size < 25 * 1024 * 1024;
+      allow delete: if isSignedIn();
+    }
+
+    // 4. Uploaded course syllabus source images (JPG / JPEG / PNG)
+    match /syllabus_images/{subjectId}/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn()
+        && request.resource.size < 10 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png)');
+      allow delete: if isSignedIn();
+    }
+  }
+}
