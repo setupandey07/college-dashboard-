@@ -485,6 +485,7 @@ export interface MasterNote {
   fileSize?: string;
   fileType?: string;
   storagePath?: string;
+  extractedText?: string;
   uploadedBy: string; // UID of authenticated user
   uploadedByName: string; // Authenticated author name
   uploadedByEmail?: string;

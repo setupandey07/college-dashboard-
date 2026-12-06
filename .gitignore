@@ -17,3 +17,5 @@ yarn-error.log*
 .gemini/
 .idea/
 .vscode/
+.env.local
+.vercel

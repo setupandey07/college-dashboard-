@@ -29,6 +29,11 @@ import {
 import { useAcademicData } from '../../context/AcademicDataContext';
 import { useAuth } from '../../context/AuthContext';
 import { MasterNote, AcademicBatch, MaterialType } from '../../types';
+import {
+  uploadAcademicFile,
+  openAcademicDocument,
+  cleanupUnusedAcademicFile,
+} from '../../services/storage/supabaseStorage';
 
 const MATERIAL_TYPES: MaterialType[] = [
   'Lecture Notes',
@@ -237,6 +242,9 @@ export const MasterNotesModule: React.FC = () => {
   const [formFileUrl, setFormFileUrl] = useState('');
   const [formFileName, setFormFileName] = useState('');
   const [formVisibility, setFormVisibility] = useState<'college_wide' | 'department_only'>('college_wide');
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [isUploading, setIsUploading] = useState(false);
+  const [downloadingNoteId, setDownloadingNoteId] = useState<string | null>(null);
 
   const openCreateNoteModal = () => {
     setEditingNote(null);
@@ -253,10 +261,14 @@ export const MasterNotesModule: React.FC = () => {
     setFormFileName('');
     setFormVisibility('college_wide');
     setIsUploadModalOpen(true);
+    setSelectedFile(null);
+    setFormFileUrl('');
+    setFormFileName('');
   };
 
   const openEditNoteModal = (note: MasterNote) => {
     setEditingNote(note);
+    setSelectedFile(null);
     setFormTitle(note.title);
     setFormDescription(note.description);
     setFormDeptCode(note.departmentCode);
@@ -272,16 +284,71 @@ export const MasterNotesModule: React.FC = () => {
     setIsUploadModalOpen(true);
   };
 
-  const handleSaveNote = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!formTitle.trim() || !formUnitOrTopic.trim()) {
-      showNotification('error', 'Note title and unit/topic are required.');
+  
+  const handleDownloadNote = async (note: MasterNote) => {
+    if (downloadingNoteId === note.id) return;
+    setDownloadingNoteId(note.id);
+    try {
+      await openAcademicDocument(note);
+    } catch (err: any) {
+      showNotification('error', err?.message || 'Failed to open or download document.');
+    } finally {
+      setDownloadingNoteId(null);
+    }
+  };
+
+const handleSaveNote = async (e: React.FormEvent) => {
+  e.preventDefault();
+  if (isUploading) return;
+
+  if (!formTitle.trim() || !formUnitOrTopic.trim()) {
+    showNotification('error', 'Note title and unit/topic are required.');
+    return;
+  }
+
+  if (!currentUser) {
+    showNotification('error', 'Please log in before uploading.');
+    return;
+  }
+
+  if (!editingNote && !selectedFile) {
+    showNotification('error', 'Please select a PDF, JPG, or PNG file to upload.');
+    return;
+  }
+
+  if (selectedFile) {
+    const allowedTypes = ['application/pdf', 'image/jpeg', 'image/png'];
+    if (!allowedTypes.includes(selectedFile.type)) {
+      showNotification('error', 'Only PDF, JPG, and PNG files are supported.');
       return;
     }
+    if (selectedFile.size > 50 * 1024 * 1024) {
+      showNotification('error', 'File size must not exceed 50 MB.');
+      return;
+    }
+  }
 
+  setIsUploading(true);
+  const previousStoragePath = editingNote?.storagePath || '';
+  let newlyUploadedPath: string | null = null;
+
+  try {
     const selectedDept = departments.find(d => d.code === formDeptCode);
     const selectedSub = subjects.find(s => s.id === formSubjectId);
     const selectedBatchObj = batches.find(b => b.name === formBatch);
+
+    // Upload a new file only if the user selected one.
+    let uploadedStoragePath = previousStoragePath;
+
+    if (selectedFile) {
+      const uploadResult = await uploadAcademicFile({
+        file: selectedFile,
+        departmentCode: formDeptCode,
+      });
+
+      newlyUploadedPath = uploadResult.path;
+      uploadedStoragePath = uploadResult.path;
+    }
 
     const notePayload: Omit<MasterNote, 'id'> = {
       title: formTitle.trim(),
@@ -298,41 +365,56 @@ export const MasterNotesModule: React.FC = () => {
       subjectName: selectedSub?.name || 'General Academic Topic',
       unitOrTopic: formUnitOrTopic.trim(),
       materialType: formMaterialType,
-      fileUrl: formFileUrl.trim() || 'https://academiccore.edu/repository/notes-preview.pdf',
-      fileName: formFileName.trim() || `${formTitle.trim().replace(/\s+/g, '_')}.pdf`,
-      fileSize: '2.4 MB',
-      // Authenticated User Tracking (strictly no manual spoofing)
+
+      // Keep legacy URLs only when not replacing with a private Supabase upload.
+      fileUrl: selectedFile ? '' : (editingNote?.fileUrl || ''),
+      fileName: selectedFile?.name || editingNote?.fileName || '',
+      fileSize: selectedFile
+        ? `${(selectedFile.size / (1024 * 1024)).toFixed(2)} MB`
+        : editingNote?.fileSize || '',
+      fileType: selectedFile?.type || editingNote?.fileType || '',
+      storagePath: uploadedStoragePath,
+
       uploadedBy: editingNote ? editingNote.uploadedBy : currentUser.id,
       uploadedByName: editingNote ? editingNote.uploadedByName : currentUser.name,
       uploadedByEmail: editingNote ? editingNote.uploadedByEmail : currentUser.email,
       uploadedByRole: editingNote ? editingNote.uploadedByRole : currentRole,
       uploadedAt: editingNote ? editingNote.uploadedAt : new Date().toISOString(),
-      visibility: formVisibility
+      visibility: formVisibility,
     };
 
-    try {
-      if (editingNote) {
-        await updateNote(editingNote.id, notePayload);
-        showNotification('success', `Material "${formTitle}" updated successfully!`);
-      } else {
-        await createNote(notePayload);
-        showNotification('success', `Material "${formTitle}" uploaded to college repository!`);
+    if (editingNote) {
+      await updateNote(editingNote.id, notePayload);
+      if (newlyUploadedPath && previousStoragePath && previousStoragePath !== newlyUploadedPath) {
+        void cleanupUnusedAcademicFile(previousStoragePath);
       }
-      setIsUploadModalOpen(false);
-    } catch (err: any) {
-      showNotification('error', err?.message || 'Failed to save note to repository.');
+      showNotification('success', `Material "${formTitle}" updated successfully!`);
+    } else {
+      await createNote(notePayload);
+      showNotification('success', `Material "${formTitle}" uploaded to college repository!`);
     }
-  };
 
-  const handleDeleteNote = async (noteId: string) => {
-    try {
-      await deleteNote(noteId);
-      setDeleteConfirmNoteId(null);
-      showNotification('success', 'Material removed from repository.');
-    } catch (err: any) {
-      showNotification('error', err?.message || 'Failed to delete material.');
+    setIsUploadModalOpen(false);
+    setSelectedFile(null);
+  } catch (err: any) {
+    if (newlyUploadedPath && newlyUploadedPath !== previousStoragePath) {
+      void cleanupUnusedAcademicFile(newlyUploadedPath);
     }
-  };
+    showNotification('error', err?.message || 'Failed to save note to repository.');
+  } finally {
+    setIsUploading(false);
+  }
+};
+const handleDeleteNote = async (noteId: string) => {
+  try {
+    await deleteNote(noteId);
+    setDeleteConfirmNoteId(null);
+    showNotification('success', 'Material removed from repository.');
+  } catch (err: any) {
+    showNotification('error', err?.message || 'Failed to delete material.');
+  }
+};
+
 
   // Batch Form State
   const [batchName, setBatchName] = useState('');
@@ -743,15 +825,15 @@ export const MasterNotesModule: React.FC = () => {
                       </button>
 
                       <div className="flex items-center gap-1.5">
-                        <a
-                          href={note.fileUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="px-2.5 py-1.5 rounded-md bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-[#4F46E5] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadNote(note)}
+                          disabled={downloadingNoteId === note.id}
+                          className="px-2.5 py-1.5 rounded-md bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-[#4F46E5] font-semibold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           <Download className="w-3.5 h-3.5" />
-                          <span>Download</span>
-                        </a>
+                          <span>{downloadingNoteId === note.id ? 'Opening...' : 'Download'}</span>
+                        </button>
 
                         {canEdit && (
                           <>
@@ -979,15 +1061,15 @@ export const MasterNotesModule: React.FC = () => {
                 >
                   Close
                 </button>
-                <a
-                  href={viewingNote.fileUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-4 py-1.5 rounded-md text-xs font-semibold bg-[#4F46E5] hover:bg-indigo-700 text-white flex items-center gap-1.5 cursor-pointer"
+                <button
+                  type="button"
+                  onClick={() => handleDownloadNote(viewingNote)}
+                  disabled={downloadingNoteId === viewingNote.id}
+                  className="px-4 py-1.5 rounded-md text-xs font-semibold bg-[#4F46E5] hover:bg-indigo-700 text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>Download / Open Document</span>
-                </a>
+                  <span>{downloadingNoteId === viewingNote.id ? 'Opening...' : 'Download / Open Document'}</span>
+                </button>
               </div>
             </div>
           </div>
@@ -1132,15 +1214,49 @@ export const MasterNotesModule: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-[11px] font-semibold text-slate-700 mb-1">File / Storage URL</label>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  Upload PDF or Image
+                </label>
+
                 <input
-                  type="text"
-                  placeholder="https://... or secure storage link"
-                  value={formFileUrl}
-                  onChange={e => setFormFileUrl(e.target.value)}
-                  className="w-full p-2 rounded border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-medium font-mono"
+                  type="file"
+                  accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] || null;
+                    const allowedTypes = ['application/pdf', 'image/jpeg', 'image/png'];
+
+                    if (file && !allowedTypes.includes(file.type)) {
+                      showNotification('error', 'Only PDF, JPG, and PNG files are supported.');
+                      e.target.value = '';
+                      setSelectedFile(null);
+                      return;
+                    }
+
+                    if (file && file.size > 50 * 1024 * 1024) {
+                      showNotification('error', 'File size must not exceed 50 MB.');
+                      e.target.value = '';
+                      setSelectedFile(null);
+                      return;
+                    }
+
+                    setSelectedFile(file);
+                  }}
+                  className="w-full p-2 rounded border border-[#E2E8F0] bg-[#F8FAFC]"
                 />
-              </div>
+
+                {selectedFile && (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Selected: {selectedFile.name} (
+                    {(selectedFile.size / (1024 * 1024)).toFixed(2)} MB)
+                  </p>
+                )}
+
+                {!selectedFile && editingNote?.fileName && (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Existing file: {editingNote.fileName}
+                  </p>
+                )}
+            </div>
 
               <div>
                 <label className="block text-[11px] font-semibold text-slate-700 mb-1">Description & Topic Notes</label>
@@ -1163,9 +1279,10 @@ export const MasterNotesModule: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-1.5 rounded-md text-xs font-semibold bg-[#0F172A] hover:bg-slate-800 text-white cursor-pointer"
+                  disabled={isUploading}
+                  className="px-4 py-1.5 rounded-md text-xs font-semibold bg-[#0F172A] hover:bg-slate-800 text-white cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  {editingNote ? 'Save Changes' : 'Publish to Repository'}
+                  {isUploading ? 'Uploading...' : editingNote ? 'Save Changes' : 'Publish to Repository'}
                 </button>
               </div>
             </form>
