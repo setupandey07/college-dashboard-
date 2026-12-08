@@ -18,7 +18,9 @@ import {
   BookMarked,
   Compass,
   Sparkles,
-  BarChart3
+  BarChart3,
+  LifeBuoy,
+  ClipboardList
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useAcademicData } from '../../context/AcademicDataContext';
@@ -40,6 +42,8 @@ export type NavTab =
   | 'queries'
   | 'innovation'
   | 'mentor_insight'
+  | 'complaints'
+  | 'complaint-desk'
   | 'reports'
   | 'announcements'
   | 'lab_ops'
@@ -186,6 +190,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
       section: 'GOVERNANCE & SUPPORT',
       badge: 'New',
       badgeVariant: 'green'
+    },
+    {
+      id: 'complaints',
+      label: 'Complaints & Helpdesk',
+      icon: LifeBuoy,
+      roles: ['student'],
+      section: 'GOVERNANCE & SUPPORT'
+    },
+    {
+      id: 'complaint-desk',
+      label: 'Complaint Desk',
+      icon: ClipboardList,
+      roles: ['admin', 'hod'],
+      section: 'GOVERNANCE & SUPPORT'
     },
     {
       id: 'announcements',

@@ -654,3 +654,41 @@ export interface InternalAudit {
   createdByName: string;
 }
 
+export type ComplaintCategory =
+  | 'hostel'
+  | 'mess'
+  | 'wifi_it'
+  | 'classroom_lab'
+  | 'sanitation'
+  | 'ragging_safety'
+  | 'other';
+
+export type ComplaintPriority = 'low' | 'medium' | 'high' | 'urgent';
+
+export type ComplaintStatus = 'open' | 'in_progress' | 'resolved' | 'rejected';
+
+export interface CampusComplaint {
+  id: string;
+  ticketCode: string;
+  studentUid: string;
+  studentName: string;
+  usn: string;
+  departmentCode: string;
+  studentPhone: string;
+  category: ComplaintCategory;
+  priority: ComplaintPriority;
+  title: string;
+  description: string;
+  location: string;
+  isAnonymous: boolean;
+  evidenceUrl?: string;
+  status: ComplaintStatus;
+  assignedToRole?: string;
+  handledByUid?: string;
+  handledByName?: string;
+  resolutionRemarks?: string;
+  resolvedAt?: string;
+  createdAt: string;
+  updatedAt?: any;
+}
+

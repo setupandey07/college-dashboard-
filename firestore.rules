@@ -59,6 +59,14 @@ service cloud.firestore {
       );
     }
 
+    function isHod() {
+      return isSignedIn() && getUserRole() == 'hod';
+    }
+
+    function isCaretaker() {
+      return isSignedIn() && getUserRole() == 'caretaker';
+    }
+
     function getUserDeptCode() {
       return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
         ? (
@@ -563,6 +571,29 @@ service cloud.firestore {
           && resource.data.departmentCode == getUserDeptCode()
         );
       allow create, update, delete: if false;
+    }
+
+    // 22. Student Complaints & Campus Problem Helpdesk
+    match /campusComplaints/{complaintId} {
+      allow read: if isSignedIn() && (
+        (resource != null && resource.data.studentUid == request.auth.uid) ||
+        isAdmin() ||
+        isHod() ||
+        isCaretaker()
+      );
+      allow create: if isSignedIn()
+        && getUserRole() == 'student'
+        && incoming().studentUid == request.auth.uid
+        && incoming().status == 'open'
+        && !incoming().keys().hasAny([
+          'assignedToRole',
+          'handledByUid',
+          'handledByName',
+          'resolutionRemarks',
+          'resolvedAt'
+        ]);
+      allow update: if isAdmin() || isHod() || isCaretaker();
+      allow delete: if isAdmin();
     }
   }
 }
