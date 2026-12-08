@@ -486,6 +486,18 @@ export interface MasterNote {
   fileType?: string;
   storagePath?: string;
   extractedText?: string;
+  ocrStatus?: 'idle' | 'processing' | 'completed' | 'failed';
+  ocrSourceType?: 'image' | 'digital_pdf' | 'scanned_pdf' | 'mixed_pdf';
+  ocrLanguage?: string;
+  ocrPageCount?: number;
+  ocrChunkCount?: number;
+  ocrRunId?: string;
+  activeOcrRunId?: string;
+  ocrStoragePath?: string;
+  ocrStartedAt?: string;
+  ocrProcessedAt?: string;
+  ocrError?: string;
+  ocrSnippet?: string;
   uploadedBy: string; // UID of authenticated user
   uploadedByName: string; // Authenticated author name
   uploadedByEmail?: string;
@@ -493,4 +505,16 @@ export interface MasterNote {
   uploadedAt: string; // ISO date timestamp
   updatedAt?: any;
   visibility?: 'college_wide' | 'department_only';
+}
+
+export interface NoteOcrChunk {
+  id: string;
+  noteId: string;
+  ocrRunId: string;
+  chunkIndex: number;
+  pageNumber: number;
+  extractionMethod: 'pdf_text' | 'tesseract_ocr';
+  text: string;
+  charCount: number;
+  createdAt: string;
 }

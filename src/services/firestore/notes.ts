@@ -8,7 +8,7 @@ import {
   Unsubscribe,
   serverTimestamp
 } from 'firebase/firestore';
-import { db, sanitizeForFirestore } from '../../lib/firebase';
+import { auth, db, sanitizeForFirestore } from '../../lib/firebase';
 import { MasterNote } from '../../types';
 import { handleFirestoreError, OperationType } from '../../lib/errors';
 import { logAuditEvent } from './auditLogs';
@@ -95,6 +95,24 @@ export async function deleteNote(
 ): Promise<void> {
   const path = `${COLLECTION}/${noteId}`;
   try {
+    // Best-effort cleanup of OCR chunks subcollection via protected API
+    try {
+      const user = auth.currentUser;
+      if (user) {
+        const idToken = await user.getIdToken();
+        await fetch('/api/notes/ocr-chunks', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ action: 'delete_all', noteId }),
+        });
+      }
+    } catch (chunkErr) {
+      console.warn('[deleteNote] Best-effort chunk cleanup skipped:', chunkErr);
+    }
+
     const docRef = doc(db, COLLECTION, noteId);
     await deleteDoc(docRef);
 
