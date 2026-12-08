@@ -258,6 +258,8 @@ export async function saveAssessmentRecord(
             studentRoll: entry.usn,
             subjectId: record.subjectId,
             subjectCode: record.subjectCode,
+            departmentCode: record.departmentCode || '',
+            facultyId: record.facultyId || '',
             assessmentType: record.assessmentType,
             maxMarks: record.maxMarks,
             marksObtained: entry.marksObtained,

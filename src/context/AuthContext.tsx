@@ -342,31 +342,50 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
 
         // -------------------------------------------------------------
-        // STEP 3: Check Other Authorized Roles (HOD, Faculty, Lab Assistant)
+        // STEP 3: Check Other Authorized Roles (HOD, Faculty, Lab Assistant, Caretaker)
         // -------------------------------------------------------------
         let existingStaffUser = await getUserByExactEmail(normEmail);
 
-        // If institutional faculty domain or designated faculty email, auto-provision if not in DB
-        if (!existingStaffUser && (normEmail.includes('faculty') || normEmail.includes('prof') || normEmail.includes('lab') || normEmail.endsWith('@nitandhra.ac.in'))) {
+        // If institutional faculty domain or designated faculty/staff email, auto-provision if not in DB
+        if (!existingStaffUser && (normEmail.includes('caretaker') || normEmail.includes('faculty') || normEmail.includes('prof') || normEmail.includes('lab') || normEmail.endsWith('@nitandhra.ac.in'))) {
           const emailParts = normEmail.split('@')[0];
-          const isLabAssistant = normEmail.includes('lab') || normEmail.includes('technician') || normEmail.includes('assistant');
-          const isHod = normEmail.includes('hod');
-          const determinedRole: UserRole = isLabAssistant ? 'lab_assistant' : isHod ? 'hod' : 'faculty';
-          const facEmpId = `${isLabAssistant ? 'LAB' : 'FAC'}-${emailParts.slice(-4).toUpperCase()}`;
+          const isCaretakerEmail = normEmail.includes('caretaker');
+          const isLabAssistant = !isCaretakerEmail && (normEmail.includes('lab') || normEmail.includes('technician') || normEmail.includes('assistant'));
+          const isHod = !isCaretakerEmail && normEmail.includes('hod');
+          const determinedRole: UserRole = isCaretakerEmail
+            ? 'caretaker'
+            : isLabAssistant
+            ? 'lab_assistant'
+            : isHod
+            ? 'hod'
+            : 'faculty';
+          const facEmpId = `${isCaretakerEmail ? 'CTK' : isLabAssistant ? 'LAB' : 'FAC'}-${emailParts.slice(-4).toUpperCase()}`;
           const newStaff: UserProfile = {
             id: normUid || `staff-${emailParts}`,
-            name: credentials.displayName || (isLabAssistant ? `Lab Asst. ${emailParts}` : `Prof. ${emailParts}`),
+            name:
+              credentials.displayName ||
+              (isCaretakerEmail
+                ? `Caretaker ${emailParts}`
+                : isLabAssistant
+                ? `Lab Asst. ${emailParts}`
+                : `Prof. ${emailParts}`),
             email: normEmail,
             role: determinedRole,
-            department: 'Unassigned Department',
-            departmentCode: 'UNASSIGNED',
+            department: isCaretakerEmail ? 'Hostel Affairs' : 'Unassigned Department',
+            departmentCode: isCaretakerEmail ? 'HOSTEL' : 'UNASSIGNED',
             regId: facEmpId,
-            designation: isLabAssistant ? 'Technical Lab Assistant' : isHod ? 'Head of Department' : 'Faculty Member',
+            designation: isCaretakerEmail
+              ? 'Hostel Caretaker'
+              : isLabAssistant
+              ? 'Technical Lab Assistant'
+              : isHod
+              ? 'Head of Department'
+              : 'Faculty Member',
             phone: '',
             joiningYear: String(new Date().getFullYear()),
             status: 'active',
             isProfileComplete: false,
-            hasCompletedSubjectOnboarding: false,
+            hasCompletedSubjectOnboarding: isCaretakerEmail,
             assignedSubjectIds: [],
             assignedSubjectNames: [],
             avatar: credentials.photoURL || ''
@@ -400,6 +419,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
           }
           const hasStaffDept = Boolean(staffDeptCode && staffDeptCode !== 'UNASSIGNED');
+          const isCaretakerUser = existingStaffUser.role === 'caretaker';
           const isFacultyOrLab = existingStaffUser.role === 'faculty' || existingStaffUser.role === 'lab_assistant';
           const isHod = existingStaffUser.role === 'hod';
 
@@ -407,7 +427,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             ? Boolean(existingStaffUser.hasCompletedSubjectOnboarding)
             : true;
 
-          const hasStaffRequiredFields = isHod
+          const hasStaffRequiredFields = isCaretakerUser
+            ? Boolean(existingStaffUser.phone)
+            : isHod
             ? hasStaffDept
             : (
                 hasStaffDept &&
@@ -418,7 +440,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               );
 
           const isStaffProfileComplete = Boolean(
-            (existingStaffUser.isProfileComplete || (isHod && hasStaffDept)) &&
+            (existingStaffUser.isProfileComplete || (isHod && hasStaffDept) || (isCaretakerUser && Boolean(existingStaffUser.phone))) &&
             hasStaffRequiredFields &&
             hasSubjectOnboarding
           );
@@ -428,12 +450,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
           const staffProfileWithStatus: UserProfile = {
             ...existingStaffUser,
-            department: hasStaffDept
+            department: isCaretakerUser
+              ? (existingStaffUser.department && existingStaffUser.department !== 'Unassigned Department'
+                  ? existingStaffUser.department
+                  : 'Hostel Affairs')
+              : hasStaffDept
               ? (existingStaffUser.department && existingStaffUser.department !== 'Unassigned Department'
                   ? existingStaffUser.department
                   : (staffDeptCode === 'EEE' ? 'Electrical & Electronics Engineering' : `${staffDeptCode} Department`))
               : 'Unassigned Department',
-            departmentCode: hasStaffDept ? staffDeptCode : 'UNASSIGNED',
+            departmentCode: isCaretakerUser
+              ? (existingStaffUser.departmentCode && existingStaffUser.departmentCode !== 'UNASSIGNED'
+                  ? existingStaffUser.departmentCode
+                  : 'HOSTEL')
+              : hasStaffDept ? staffDeptCode : 'UNASSIGNED',
             assignedSubjectIds: rawAssigned,
             assignedSubjectNames: rawAssignedNames,
             hasCompletedSubjectOnboarding: hasSubjectOnboarding,
@@ -789,23 +819,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } catch (_) {}
       } else {
         const emailParts = normEmail.split('@')[0];
+        const isCaretaker = details.role === 'caretaker';
         const isLab = details.role === 'lab_assistant';
         const isHod = details.role === 'hod';
-        const prefix = isLab ? 'LAB' : isHod ? 'HOD' : 'FAC';
+        const prefix = isCaretaker ? 'CTK' : isLab ? 'LAB' : isHod ? 'HOD' : 'FAC';
         const staffProfile: UserProfile = {
           id: createdFirebaseUser.uid,
           name: trimmedName,
           email: normEmail,
           role: details.role,
-          department: 'Unassigned Department',
-          departmentCode: 'UNASSIGNED',
+          department: isCaretaker ? 'Hostel Affairs' : 'Unassigned Department',
+          departmentCode: isCaretaker ? 'HOSTEL' : 'UNASSIGNED',
           regId: `${prefix}-${emailParts.slice(-4).toUpperCase()}`,
-          designation: isLab ? 'Technical Lab Assistant' : isHod ? 'Head of Department' : 'Faculty Member',
+          designation: isCaretaker
+            ? 'Hostel Caretaker'
+            : isLab
+            ? 'Technical Lab Assistant'
+            : isHod
+            ? 'Head of Department'
+            : 'Faculty Member',
           phone: phoneVal.normalized || details.phone,
           joiningYear: String(new Date().getFullYear()),
           status: 'active',
-          isProfileComplete: false,
-          hasCompletedSubjectOnboarding: false,
+          isProfileComplete: isCaretaker,
+          hasCompletedSubjectOnboarding: isCaretaker,
           assignedSubjectIds: [],
           assignedSubjectNames: [],
           avatar: createdFirebaseUser.photoURL || ''
@@ -970,7 +1007,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ...initialAllowed
       } = updatedData as any;
       allowedUpdates = initialAllowed;
-    } else if (currentUser.role === 'faculty' || currentUser.role === 'hod' || currentUser.role === 'admin' || currentUser.role === 'lab_assistant') {
+    } else if (
+      currentUser.role === 'faculty' ||
+      currentUser.role === 'hod' ||
+      currentUser.role === 'admin' ||
+      currentUser.role === 'lab_assistant' ||
+      currentUser.role === 'caretaker'
+    ) {
       // Faculty / HOD / Admin / Lab Assistant: Can update their academic subject/class assignments and credentials
       // Strictly immutable: id, uid, regId, email, role, status
       const {

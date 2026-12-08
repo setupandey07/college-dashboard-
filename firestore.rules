@@ -59,6 +59,10 @@ service cloud.firestore {
       );
     }
 
+    function isCaretaker() {
+      return isSignedIn() && getUserRole() == 'caretaker';
+    }
+
     function getUserDeptCode() {
       return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
         ? (
@@ -67,6 +71,48 @@ service cloud.firestore {
               : get(/databases/$(database)/documents/users/$(request.auth.uid)).data.department
           )
         : '';
+    }
+
+    function isIncomingDeptMatch() {
+      return request.resource != null && (
+        incoming().departmentCode == getUserDeptCode() ||
+        incoming().department == getUserDeptCode()
+      );
+    }
+
+    function isExistingDeptMatch() {
+      return resource != null && (
+        existing().departmentCode == getUserDeptCode() ||
+        existing().department == getUserDeptCode()
+      );
+    }
+
+    function isExistingFacultyMatch() {
+      return resource != null && existing().facultyId == request.auth.uid;
+    }
+
+    function isDeptScopedFacultyOrHod() {
+      return isAdmin() || (
+        isFacultyOrHod() && (
+          isIncomingDeptMatch() || isExistingDeptMatch()
+        )
+      );
+    }
+
+    function isDeptScopedAssessmentOrMarkWrite() {
+      return isAdmin() || (
+        isFacultyOrHod() && (
+          (getUserRole() == 'hod' && (
+            isIncomingDeptMatch() || isExistingDeptMatch()
+          )) ||
+          (getUserRole() == 'faculty' && (
+            (request.resource != null && incoming().facultyId == request.auth.uid) ||
+            isExistingFacultyMatch()
+          ) && (
+            isIncomingDeptMatch() || isExistingDeptMatch()
+          ))
+        )
+      );
     }
 
     // 1. System Metadata & Health Connection Check
@@ -309,50 +355,30 @@ service cloud.firestore {
     // 7. Assessments & Marks (Strictly protected from student mutation; role, faculty, and department scoped)
     match /assessments/{assessmentId} {
       allow read: if isSignedIn();
-      allow write: if isAdmin() || (
+      allow create, update: if isDeptScopedAssessmentOrMarkWrite();
+      allow delete: if isAdmin() || (
         isFacultyOrHod() && (
-          (getUserRole() == 'hod' && (
-            incoming().departmentCode == getUserDeptCode() || 
-            incoming().department == getUserDeptCode() ||
-            existing().departmentCode == getUserDeptCode() ||
-            existing().department == getUserDeptCode()
-          )) ||
-          (getUserRole() == 'faculty' && (
-            (incoming().facultyId == request.auth.uid || existing().facultyId == request.auth.uid) &&
-            (
-              incoming().departmentCode == getUserDeptCode() || 
-              incoming().department == getUserDeptCode() ||
-              existing().departmentCode == getUserDeptCode() ||
-              existing().department == getUserDeptCode()
-            )
-          ))
+          (getUserRole() == 'hod' && isExistingDeptMatch()) ||
+          (getUserRole() == 'faculty' && isExistingFacultyMatch() && isExistingDeptMatch())
         )
       );
     }
 
     match /marks/{markId} {
       allow read: if isSignedIn();
-      allow write: if isFacultyOrHod() || isAdmin();
+      allow create, update: if isDeptScopedAssessmentOrMarkWrite();
+      allow delete: if isAdmin() || (
+        isFacultyOrHod() && (
+          (getUserRole() == 'hod' && isExistingDeptMatch()) ||
+          (getUserRole() == 'faculty' && isExistingFacultyMatch() && isExistingDeptMatch())
+        )
+      );
     }
 
     match /studentMarks/{studentMarkId} {
       allow read: if isSignedIn();
-      allow write: if isAdmin() || (
-        isFacultyOrHod() && (
-          (getUserRole() == 'hod' && (
-            incoming().departmentCode == getUserDeptCode() || 
-            incoming().department == getUserDeptCode() ||
-            existing().departmentCode == getUserDeptCode() ||
-            existing().department == getUserDeptCode()
-          )) ||
-          (getUserRole() == 'faculty' && (
-            incoming().departmentCode == getUserDeptCode() || 
-            incoming().department == getUserDeptCode() ||
-            existing().departmentCode == getUserDeptCode() ||
-            existing().department == getUserDeptCode()
-          ))
-        )
-      );
+      allow create, update: if isDeptScopedFacultyOrHod();
+      allow delete: if isAdmin() || (isFacultyOrHod() && isExistingDeptMatch());
     }
 
     // 8. Queries & Grievances (Strict Student A <-> Faculty B Isolation)
@@ -422,7 +448,7 @@ service cloud.firestore {
     match /problems/{problemId} {
       allow read: if isSignedIn();
       allow create: if isSignedIn();
-      allow update: if isSignedIn();
+      allow update: if isFacultyOrHod() || isAdmin();
       allow delete: if isAdmin();
 
       match /comments/{commentId} {
@@ -432,7 +458,7 @@ service cloud.firestore {
       }
     }
 
-    // 10. Announcements & Circulars
+    // 10. Official Circulars & Announcements
     match /announcements/{announcementId} {
       allow read: if isSignedIn();
       allow write: if getUserRole() == 'hod' || isAdmin();
@@ -444,10 +470,13 @@ service cloud.firestore {
       allow write: if isLabStaff() || isAdmin();
     }
 
-    // 12. Faculty Workloads
+    // 12. Faculty Workloads (Admin/HOD or self-assigned faculty record)
     match /workloads/{facultyId} {
       allow read: if isSignedIn();
-      allow write: if isFacultyOrHod() || isAdmin();
+      allow create, update: if isAdmin() || getUserRole() == 'hod' || (
+        getUserRole() == 'faculty' && request.auth.uid == facultyId
+      );
+      allow delete: if isAdmin() || getUserRole() == 'hod';
     }
 
     // 13. Private Notifications (Strict Recipient Isolation)
@@ -472,10 +501,11 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // 15. Timetables Collection (Class / Section weekly schedule)
+    // 15. Timetables Collection (Class / Section weekly schedule; strictly department-scoped)
     match /timetables/{sectionId} {
       allow read: if isSignedIn();
-      allow write: if isFacultyOrHod() || isAdmin();
+      allow create, update: if isDeptScopedFacultyOrHod();
+      allow delete: if isAdmin() || (getUserRole() == 'hod' && isExistingDeptMatch());
     }
 
     // 16. Academic Batches Collection
@@ -520,14 +550,6 @@ service cloud.firestore {
       );
     }
 
-    // 18. Official Circulars & Senate Announcements (Institutional Notice Board)
-    match /announcements/{announcementId} {
-      // All authenticated campus members can view circulars
-      allow read: if isSignedIn();
-      // Only Admin and authorized HODs can publish, modify, or delete official circulars
-      allow write: if getUserRole() == 'hod' || isAdmin();
-    }
-
     // 19. Accreditation Cycles Collection
     match /accreditationCycles/{cycleId} {
       allow read: if isSignedIn() && (isFacultyOrHod() || isAdmin());
@@ -563,6 +585,29 @@ service cloud.firestore {
           && resource.data.departmentCode == getUserDeptCode()
         );
       allow create, update, delete: if false;
+    }
+
+    // 22. Non-Local Outing Requests & Caretaker-Signed Gate Passes
+    match /outingRequests/{requestId} {
+      allow read: if isSignedIn() && (
+        (resource != null && resource.data.studentUid == request.auth.uid) ||
+        isCaretaker() ||
+        isAdmin()
+      );
+      allow create: if isSignedIn()
+        && getUserRole() == 'student'
+        && incoming().studentUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().outingType == 'non-local'
+        && !incoming().keys().hasAny([
+          'passCode',
+          'caretakerUid',
+          'caretakerName',
+          'caretakerSignatureDataUrl',
+          'verifiedAt'
+        ]);
+      allow update: if isCaretaker() || isAdmin();
+      allow delete: if isAdmin();
     }
   }
 }

@@ -12,41 +12,82 @@ service firebase.storage {
       return request.auth != null;
     }
 
+    function userDocExists() {
+      return isSignedIn()
+        && firestore.exists(/databases/(default)/documents/users/$(request.auth.uid));
+    }
+
+    function getUserRole() {
+      return userDocExists()
+        ? firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role
+        : 'guest';
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        getUserRole() == 'admin' ||
+        (request.auth.token.role != null && request.auth.token.role == 'admin') ||
+        (request.auth.token.admin != null && request.auth.token.admin == true) ||
+        request.auth.token.email == 'principal@academiccore.edu' ||
+        request.auth.token.email == 'admin@academiccore.edu'
+      );
+    }
+
+    function isFacultyOrHod() {
+      return isSignedIn() && (
+        getUserRole() == 'faculty' ||
+        getUserRole() == 'hod' ||
+        isAdmin()
+      );
+    }
+
+    function isLabStaff() {
+      return isSignedIn() && (
+        getUserRole() == 'lab_assistant' ||
+        isAdmin()
+      );
+    }
+
     // 1. Attendance session class photo evidence
-    // Uploaded by faculty during attendance sessions; readable by authenticated academic staff/students
+    // Uploaded strictly by faculty/HOD/admin during attendance sessions; readable by authenticated academic staff/students
     match /attendance_evidence/{evidenceId} {
       allow read: if isSignedIn();
-      allow write: if isSignedIn()
+      allow create, update: if (isFacultyOrHod() || isAdmin())
+        && request.resource != null
         && request.resource.size < 10 * 1024 * 1024
         && request.resource.contentType.matches('image/.*');
-      allow delete: if isSignedIn();
+      allow delete: if isFacultyOrHod() || isAdmin();
     }
 
     // 2. Unit study notes and syllabus learning materials
-    // Accessible across departments and classrooms to authenticated students and faculty
+    // Uploaded by authorized teaching/lab staff; students have read-only access
     match /unit_notes/{departmentId}/{classroomId}/{subjectId}/{unitId}/{fileName} {
       allow read: if isSignedIn();
-      allow write: if isSignedIn()
+      allow create, update: if (isFacultyOrHod() || isLabStaff() || isAdmin())
+        && request.resource != null
         && request.resource.size < 25 * 1024 * 1024;
-      allow delete: if isSignedIn();
+      allow delete: if isFacultyOrHod() || isLabStaff() || isAdmin();
     }
 
     // 3. NAAC / NBA Accreditation and internal audit documentation
-    // Institutional compliance and criterion verification documents
+    // Institutional compliance and criterion verification documents (staff upload only; HOD/Admin delete)
     match /accreditation_evidence/{department}/{cycleId}/{criterionId}/{fileName} {
-      allow read: if isSignedIn();
-      allow write: if isSignedIn()
+      allow read: if isSignedIn() && (isFacultyOrHod() || isLabStaff() || isAdmin());
+      allow create, update: if (isFacultyOrHod() || isLabStaff() || isAdmin())
+        && request.resource != null
         && request.resource.size < 25 * 1024 * 1024;
-      allow delete: if isSignedIn();
+      allow delete: if getUserRole() == 'hod' || isAdmin();
     }
 
     // 4. Uploaded course syllabus source images (JPG / JPEG / PNG)
+    // Strictly restricted to faculty, HOD, and admin
     match /syllabus_images/{subjectId}/{fileName} {
       allow read: if isSignedIn();
-      allow write: if isSignedIn()
+      allow create, update: if (isFacultyOrHod() || isAdmin())
+        && request.resource != null
         && request.resource.size < 10 * 1024 * 1024
         && request.resource.contentType.matches('image/(jpeg|png)');
-      allow delete: if isSignedIn();
+      allow delete: if isFacultyOrHod() || isAdmin();
     }
   }
 }
