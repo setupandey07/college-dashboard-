@@ -27,7 +27,7 @@ import {
   summarizeApprovedLeaveCredits,
   validateLeaveApplicationInput,
 } from '../../lib/leaveValidation';
-import { handlePhoneKeyDown, sanitizePhoneInput } from '../../lib/phoneValidation';
+import { handlePhoneKeyDown, normalizePrefillPhone, sanitizePhoneInput } from '../../lib/phoneValidation';
 import {
   calculateInclusiveLeaveDays,
   createStudentLeaveRequest,
@@ -152,7 +152,7 @@ export const LeaveModule: React.FC = () => {
   const [affectedCourseCodes, setAffectedCourseCodes] = useState<string[]>([]);
   const [courseCodeInput, setCourseCodeInput] = useState<string>('');
   const [studentPhone, setStudentPhone] = useState<string>(() =>
-    sanitizePhoneInput(currentUser?.phone || '')
+    normalizePrefillPhone(currentUser?.phone)
   );
   const [documentFile, setDocumentFile] = useState<File | null>(null);
   const [documentPreviewUrl, setDocumentPreviewUrl] = useState<string | null>(null);
@@ -170,7 +170,7 @@ export const LeaveModule: React.FC = () => {
 
   useEffect(() => {
     if (!studentPhone && currentUser?.phone) {
-      setStudentPhone(sanitizePhoneInput(currentUser.phone));
+      setStudentPhone(normalizePrefillPhone(currentUser.phone));
     }
   }, [currentUser]);
 

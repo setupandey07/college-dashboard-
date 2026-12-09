@@ -595,7 +595,8 @@ export const CompleteProfilePage: React.FC = () => {
               </div>
             </div>
 
-            {/* Section 2: Department Selection */}
+            {/* Section 2: Department Selection (skipped for Caretaker, Security Guard & Associate Dean) */}
+            {!isNonAcademicStaff && (
             <div className="p-4 rounded-lg bg-indigo-50/40 border border-indigo-100 space-y-4">
               <div className="flex items-center justify-between border-b border-indigo-100 pb-2">
                 <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-950 uppercase tracking-wider">
@@ -726,6 +727,7 @@ export const CompleteProfilePage: React.FC = () => {
                 </div>
               )}
             </div>
+            )}
 
             {/* Section 2.5: HOD Information or Faculty Subject Responsibility Selection */}
             {isHod && (

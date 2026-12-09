@@ -71,7 +71,7 @@ export const CaretakerOutingPanel: React.FC<CaretakerOutingPanelProps> = ({
   } = useAuth();
   const caretakerUid = firebaseUser?.uid || '';
   const canReadQueue = actualRole === 'caretaker' || actualRole === 'admin';
-  const canSignAndMutate = actualRole === 'caretaker' && !isSimulatingRole && Boolean(caretakerUid);
+  const canSignAndMutate = (actualRole === 'caretaker' || actualRole === 'admin') && !isSimulatingRole && Boolean(caretakerUid);
   const sigStorageKey = `academiccore:caretaker-signature:${caretakerUid || currentUser?.id || 'default'}`;
 
   const [localSavedSig, setLocalSavedSig] = useState<string | null>(() => {

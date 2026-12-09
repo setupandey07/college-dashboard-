@@ -17,7 +17,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { handlePhoneKeyDown, sanitizePhoneInput } from '../../lib/phoneValidation';
+import { handlePhoneKeyDown, normalizePrefillPhone, sanitizePhoneInput } from '../../lib/phoneValidation';
 import { createOutingRequest, subscribeStudentOutings } from '../../services/firestore/outings';
 import { OutingRequest, OutingStatus } from '../../types';
 import { OutingGatePassCard } from '../outing/OutingGatePassCard';
@@ -61,7 +61,7 @@ export const OutingModule: React.FC = () => {
   const isRealStudentSession = actualRole === 'student' && !isSimulatingRole && Boolean(studentUid);
 
   // Editable student contact / hostel info
-  const [studentPhone, setStudentPhone] = useState<string>(() => sanitizePhoneInput(currentUser?.phone || ''));
+  const [studentPhone, setStudentPhone] = useState<string>(() => normalizePrefillPhone(currentUser?.phone));
   const [hostelBlock, setHostelBlock] = useState<string>('');
   const [roomNumber, setRoomNumber] = useState<string>('');
 
@@ -78,7 +78,7 @@ export const OutingModule: React.FC = () => {
     () => currentUser?.parentName || currentUser?.guardianName || ''
   );
   const [parentPhone, setParentPhone] = useState<string>(() =>
-    sanitizePhoneInput(currentUser?.parentPhone || currentUser?.guardianContact || '')
+    normalizePrefillPhone(currentUser?.parentPhone || currentUser?.guardianContact)
   );
   const [parentInformedConfirmed, setParentInformedConfirmed] = useState<boolean>(false);
 
@@ -95,13 +95,13 @@ export const OutingModule: React.FC = () => {
   useEffect(() => {
     if (!currentUser) return;
     if (!studentPhone && currentUser.phone) {
-      setStudentPhone(sanitizePhoneInput(currentUser.phone));
+      setStudentPhone(normalizePrefillPhone(currentUser.phone));
     }
     if (!parentName && (currentUser.parentName || currentUser.guardianName)) {
       setParentName(currentUser.parentName || currentUser.guardianName || '');
     }
     if (!parentPhone && (currentUser.parentPhone || currentUser.guardianContact)) {
-      setParentPhone(sanitizePhoneInput(currentUser.parentPhone || currentUser.guardianContact || ''));
+      setParentPhone(normalizePrefillPhone(currentUser.parentPhone || currentUser.guardianContact));
     }
   }, [currentUser]);
 

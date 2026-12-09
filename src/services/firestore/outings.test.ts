@@ -6,6 +6,7 @@ import {
   OutingFormValidationInput,
 } from '../../components/outing/outingValidation';
 import { generateOutingPassCode } from './outings';
+import { normalizePrefillPhone } from '../../lib/phoneValidation';
 
 const BASE_NOW = new Date('2026-12-08T10:00:00.000Z').getTime();
 
@@ -107,4 +108,12 @@ test('validateOutingFormInput requires parent confirmation and mandatory trip fi
     createValidFormInput({ destinationCity: '' })
   );
   assert.ok(missingCity);
+});
+
+test('normalizePrefillPhone handles +91, spaces, dashes, and leading 0 cleanly', () => {
+  assert.equal(normalizePrefillPhone('+91 98765 43210'), '9876543210');
+  assert.equal(normalizePrefillPhone('+91-9876543210'), '9876543210');
+  assert.equal(normalizePrefillPhone('09876543210'), '9876543210');
+  assert.equal(normalizePrefillPhone('9876543210'), '9876543210');
+  assert.equal(normalizePrefillPhone(''), '');
 });

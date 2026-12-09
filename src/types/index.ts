@@ -657,7 +657,6 @@ export interface InternalAudit {
   createdByName: string;
 }
 
-<<<<<<< HEAD
 export type OutingStatus = 'pending' | 'approved' | 'rejected';
 
 export type GateMovementStatus = 'not_departed' | 'checked_out' | 'checked_in';

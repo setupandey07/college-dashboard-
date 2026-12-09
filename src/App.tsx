@@ -110,7 +110,6 @@ const AppContent: React.FC = () => {
   // Tab permissions validation when role changes (e.g. Admin visiting Student view)
   useEffect(() => {
     const roleAllowedTabs: Record<UserRole, NavTab[]> = {
-    const roleAllowedTabs: Record<UserRole, NavTab[]> = {
       admin: ['dashboard', 'outing-approvals', 'gate-scanner', 'complaint-desk', 'leave-approvals', 'welfare-approvals', 'classrooms', 'notes', 'syllabus', 'workload', 'departments', 'users', 'queries', 'innovation', 'mentor_insight', 'reports', 'announcements', 'lab_ops', 'profile'],
       associate_dean: ['welfare-approvals', 'announcements', 'profile'],
       hod: ['dashboard', 'complaint-desk', 'leave-approvals', 'welfare-approvals', 'classrooms', 'notes', 'syllabus', 'workload', 'departments', 'users', 'queries', 'innovation', 'mentor_insight', 'reports', 'announcements', 'lab_ops', 'profile'],

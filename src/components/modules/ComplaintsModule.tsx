@@ -19,7 +19,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { handlePhoneKeyDown, sanitizePhoneInput } from '../../lib/phoneValidation';
+import { handlePhoneKeyDown, normalizePrefillPhone, sanitizePhoneInput } from '../../lib/phoneValidation';
 import {
   MAX_COMPLAINT_EVIDENCE_BYTES,
   validateComplaintFormInput,
@@ -97,7 +97,7 @@ export const ComplaintsModule: React.FC = () => {
   const [description, setDescription] = useState<string>('');
   const [location, setLocation] = useState<string>('');
   const [studentPhone, setStudentPhone] = useState<string>(() =>
-    sanitizePhoneInput(currentUser?.phone || '')
+    normalizePrefillPhone(currentUser?.phone)
   );
   const [isAnonymous, setIsAnonymous] = useState<boolean>(false);
   const [evidenceFile, setEvidenceFile] = useState<File | null>(null);
@@ -125,7 +125,7 @@ export const ComplaintsModule: React.FC = () => {
 
   useEffect(() => {
     if (!studentPhone && currentUser?.phone) {
-      setStudentPhone(sanitizePhoneInput(currentUser.phone));
+      setStudentPhone(normalizePrefillPhone(currentUser.phone));
     }
   }, [currentUser]);
 
@@ -224,6 +224,13 @@ export const ComplaintsModule: React.FC = () => {
 
   const handleSubmitRating = async (ticketId: string) => {
     setTrackerNotice(null);
+    if (!isRealStudentSession) {
+      setTrackerNotice({
+        type: 'error',
+        text: 'Feedback rating is disabled in Admin role-simulation preview mode or non-student sessions.',
+      });
+      return;
+    }
     const draft = ratingDrafts[ticketId];
     if (!draft || draft.rating < 1 || draft.rating > 5) {
       setTrackerNotice({ type: 'error', text: 'Please select a star rating between 1 and 5 first.' });
@@ -251,6 +258,13 @@ export const ComplaintsModule: React.FC = () => {
 
   const handleConfirmReopen = async (ticket: CampusComplaint) => {
     setTrackerNotice(null);
+    if (!isRealStudentSession) {
+      setTrackerNotice({
+        type: 'error',
+        text: 'Reopening tickets is disabled in Admin role-simulation preview mode or non-student sessions.',
+      });
+      return;
+    }
     if (!reopenReasonInput.trim()) {
       setTrackerNotice({ type: 'error', text: 'Please provide a reason for reopening this complaint.' });
       return;

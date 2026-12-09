@@ -18,7 +18,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { handlePhoneKeyDown, sanitizePhoneInput } from '../../lib/phoneValidation';
+import { handlePhoneKeyDown, normalizePrefillPhone, sanitizePhoneInput } from '../../lib/phoneValidation';
 import {
   CAMPUS_VENUE_LABELS,
   findVenueTimeSlotConflict,
@@ -86,13 +86,13 @@ export const WelfareProposalModule: React.FC = () => {
   const [requestedBudgetInr, setRequestedBudgetInr] = useState<string>('0');
   const [description, setDescription] = useState('');
   const [contactPhone, setContactPhone] = useState(() =>
-    sanitizePhoneInput(currentUser?.phone || '')
+    normalizePrefillPhone(currentUser?.phone)
   );
 
   // Sync phone when profile hydrates cleanly
   useEffect(() => {
     if (currentUser?.phone && !contactPhone) {
-      setContactPhone(sanitizePhoneInput(currentUser.phone));
+      setContactPhone(normalizePrefillPhone(currentUser.phone));
     }
   }, [currentUser?.phone]);
 
