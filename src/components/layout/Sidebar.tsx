@@ -24,7 +24,8 @@ import {
   QrCode,
   LifeBuoy,
   ClipboardList,
-  FileCheck2
+  FileCheck2,
+  CalendarPlus
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useAcademicData } from '../../context/AcademicDataContext';
@@ -53,6 +54,8 @@ export type NavTab =
   | 'complaint-desk'
   | 'medical-od-leave'
   | 'leave-approvals'
+  | 'student-welfare'
+  | 'welfare-approvals'
   | 'reports'
   | 'announcements'
   | 'lab_ops'
@@ -108,6 +111,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       roles: ['security_guard', 'admin']
     },
     {
+      id: 'welfare-approvals',
+      label: 'Student Welfare & Events',
+      icon: Sparkles,
+      roles: ['associate_dean', 'admin', 'hod']
+    },
+    {
       id: 'dashboard',
       label: 'Dashboard',
       icon: LayoutDashboard,
@@ -117,7 +126,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'outing-approvals',
       label: 'Outing Approvals',
       icon: ClipboardCheck,
-      roles: ['caretaker']
+      roles: ['caretaker', 'admin']
     },
     {
       id: 'allocated_courses',
@@ -234,6 +243,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       section: 'GOVERNANCE & SUPPORT'
     },
     {
+      id: 'student-welfare',
+      label: 'Clubs & Event Proposals',
+      icon: CalendarPlus,
+      roles: ['student'],
+      section: 'GOVERNANCE & SUPPORT'
+    },
+    {
       id: 'complaint-desk',
       label: 'Complaint Desk',
       icon: ClipboardList,
@@ -251,7 +267,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'announcements',
       label: 'Circulars & Notices',
       icon: Megaphone,
-      roles: ['admin', 'hod', 'faculty', 'lab_assistant', 'student', 'caretaker', 'security_guard'],
+      roles: ['admin', 'associate_dean', 'hod', 'faculty', 'lab_assistant', 'student', 'caretaker', 'security_guard'],
       section: 'GOVERNANCE & SUPPORT',
       badge: unreadCircularsCount > 0 ? (unreadCircularsCount > 9 ? '9+' : unreadCircularsCount) : undefined,
       badgeVariant: 'red'
@@ -260,7 +276,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'profile',
       label: 'Official Profile',
       icon: User,
-      roles: ['admin', 'hod', 'faculty', 'lab_assistant', 'student', 'caretaker', 'security_guard'],
+      roles: ['admin', 'associate_dean', 'hod', 'faculty', 'lab_assistant', 'student', 'caretaker', 'security_guard'],
       section: 'GOVERNANCE & SUPPORT'
     }
   ];

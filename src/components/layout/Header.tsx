@@ -79,6 +79,7 @@ export const Header: React.FC<HeaderProps> = ({
 
   const rolesList: { role: UserRole; title: string; subtitle: string; icon: string }[] = [
     { role: 'admin', title: 'Admin', subtitle: 'Academic Affairs & Governance', icon: '🏛️' },
+    { role: 'associate_dean', title: 'Associate Dean (SW)', subtitle: 'Club Events, Grants & Venue Booking', icon: '🎭' },
     { role: 'hod', title: 'HOD', subtitle: 'Department Head Portal', icon: '🎓' },
     { role: 'faculty', title: 'Faculty', subtitle: 'Teaching & Course Evaluation', icon: '📚' },
     { role: 'lab_assistant', title: 'Lab Assistant', subtitle: 'Laboratory & Hardware In-Charge', icon: '🔬' },
@@ -105,6 +106,8 @@ export const Header: React.FC<HeaderProps> = ({
     switch (currentRole) {
       case 'admin':
         return 'NIT Academic Governance / Office of the Dean';
+      case 'associate_dean':
+        return 'Student Welfare Governance / Associate Dean Portal';
       case 'hod':
         return `${currentUser.department && currentUser.department !== 'Unassigned Department' ? currentUser.department : 'Academic Department'} / HOD Portal`;
       case 'faculty':
@@ -171,6 +174,10 @@ export const Header: React.FC<HeaderProps> = ({
         return 'Hostel Outing Approvals & Digital Signatures';
       case 'gate-scanner':
         return 'Main Gate QR Scanner & Entry/Exit Log';
+      case 'student-welfare':
+        return 'Clubs, Cultural Events & Campus Venue Booking';
+      case 'welfare-approvals':
+        return 'Student Welfare, Club Events & Venue Sanction';
       case 'profile':
         return 'Official Academic Credential Profile';
       default:

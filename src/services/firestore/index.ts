@@ -21,4 +21,5 @@ export * from './audits';
 export * from './outings';
 export * from './complaints';
 export * from './leaves';
+export * from './welfare';
 export * from './seed';

@@ -41,7 +41,8 @@ export const CompleteProfilePage: React.FC = () => {
   const isStudent = currentUser.role === 'student' || actualRole === 'student';
   const isCaretaker = currentUser.role === 'caretaker' || actualRole === 'caretaker';
   const isSecurityGuard = currentUser.role === 'security_guard' || actualRole === 'security_guard';
-  const isNonAcademicStaff = isCaretaker || isSecurityGuard;
+  const isAssociateDean = currentUser.role === 'associate_dean' || actualRole === 'associate_dean';
+  const isNonAcademicStaff = isCaretaker || isSecurityGuard || isAssociateDean;
   const isLabAssistant = currentUser.role === 'lab_assistant' || actualRole === 'lab_assistant';
   const isFaculty = currentUser.role === 'faculty' || actualRole === 'faculty';
   const isHod = currentUser.role === 'hod' || actualRole === 'hod';
@@ -356,11 +357,15 @@ export const CompleteProfilePage: React.FC = () => {
           ? (chosenDept?.name || 'Campus Security')
           : isCaretaker
           ? (chosenDept?.name || 'Hostel Affairs')
+          : isAssociateDean
+          ? (chosenDept?.name || 'Student Welfare')
           : chosenDept!.name,
         departmentCode: isSecurityGuard
           ? (chosenDept?.code || 'SECURITY')
           : isCaretaker
           ? (chosenDept?.code || 'HOSTEL')
+          : isAssociateDean
+          ? (chosenDept?.code || 'WELFARE')
           : chosenDept!.code,
         phone: phoneResult.normalized || effectivePhone,
         dateOfBirth: dateOfBirth || undefined,
@@ -377,6 +382,9 @@ export const CompleteProfilePage: React.FC = () => {
         updates.hasCompletedSubjectOnboarding = true;
       } else if (isCaretaker) {
         updates.designation = 'Hostel Caretaker';
+        updates.hasCompletedSubjectOnboarding = true;
+      } else if (isAssociateDean) {
+        updates.designation = 'Associate Dean (Student Welfare)';
         updates.hasCompletedSubjectOnboarding = true;
       } else if (isStudent) {
         const semNum = Number(selectedSemester);
@@ -455,6 +463,8 @@ export const CompleteProfilePage: React.FC = () => {
     ? 'Main Gate Security Guard'
     : currentUser.role === 'caretaker'
     ? 'Hostel Caretaker'
+    : currentUser.role === 'associate_dean'
+    ? 'Associate Dean (Student Welfare)'
     : currentUser.role === 'hod'
     ? 'Head of Department'
     : currentUser.role === 'lab_assistant'

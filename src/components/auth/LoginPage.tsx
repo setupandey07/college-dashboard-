@@ -405,6 +405,7 @@ export const LoginPage: React.FC = () => {
                         <option value="lab_assistant">Technical Lab Assistant</option>
                         <option value="caretaker">Hostel Caretaker</option>
                         <option value="security_guard">Main Gate Security Guard</option>
+                        <option value="associate_dean">Associate Dean (SW)</option>
                         <option value="hod">Head of Department (HOD)</option>
                       </select>
                     </div>
