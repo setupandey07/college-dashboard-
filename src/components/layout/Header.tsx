@@ -82,6 +82,8 @@ export const Header: React.FC<HeaderProps> = ({
     { role: 'hod', title: 'HOD', subtitle: 'Department Head Portal', icon: '🎓' },
     { role: 'faculty', title: 'Faculty', subtitle: 'Teaching & Course Evaluation', icon: '📚' },
     { role: 'lab_assistant', title: 'Lab Assistant', subtitle: 'Laboratory & Hardware In-Charge', icon: '🔬' },
+    { role: 'caretaker', title: 'Hostel Caretaker', subtitle: 'Gate Pass & Outing Verification', icon: '🛂' },
+    { role: 'security_guard', title: 'Security Guard', subtitle: 'Main Gate QR & Entry/Exit Log', icon: '🛡️' },
     { role: 'student', title: 'Student', subtitle: 'Enrolled Undergraduate Student', icon: '🎒' }
   ];
 
@@ -109,6 +111,10 @@ export const Header: React.FC<HeaderProps> = ({
         return `Faculty of Engineering / ${currentUser.department && currentUser.department !== 'Unassigned Department' ? currentUser.department : 'Department'}`;
       case 'lab_assistant':
         return 'Central Computing Facility / Advanced Systems Lab';
+      case 'caretaker':
+        return 'Hostel Administration / Non-Local Outing & Gate Pass Portal';
+      case 'security_guard':
+        return 'Main Gate Security / Entry & Exit Verification Portal';
       case 'student': {
         const dept = currentUser.departmentCode && currentUser.departmentCode !== 'UNASSIGNED' ? currentUser.departmentCode : 'Undergraduate';
         const sem = currentUser.semester && currentUser.semester > 0 ? ` (Sem ${currentUser.semester})` : '';
@@ -149,6 +155,14 @@ export const Header: React.FC<HeaderProps> = ({
         return 'Official Circulars & Senate Notifications';
       case 'lab_ops':
         return 'Laboratory Operations & Equipment Health';
+      case 'mentor_insight':
+        return 'Mentorship & Holistic Student Insight';
+      case 'outing':
+        return 'Non-Local Hostel Outing & Gate Pass';
+      case 'outing-approvals':
+        return 'Hostel Outing Approvals & Digital Signatures';
+      case 'gate-scanner':
+        return 'Main Gate QR Scanner & Entry/Exit Log';
       case 'profile':
         return 'Official Academic Credential Profile';
       default:

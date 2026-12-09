@@ -18,7 +18,10 @@ import {
   BookMarked,
   Compass,
   Sparkles,
-  BarChart3
+  BarChart3,
+  PlaneTakeoff,
+  ClipboardCheck,
+  QrCode
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useAcademicData } from '../../context/AcademicDataContext';
@@ -40,6 +43,9 @@ export type NavTab =
   | 'queries'
   | 'innovation'
   | 'mentor_insight'
+  | 'outing'
+  | 'outing-approvals'
+  | 'gate-scanner'
   | 'reports'
   | 'announcements'
   | 'lab_ops'
@@ -89,10 +95,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const menuItems: MenuItem[] = [
     {
+      id: 'gate-scanner',
+      label: 'Main Gate Scanner',
+      icon: QrCode,
+      roles: ['security_guard', 'admin']
+    },
+    {
       id: 'dashboard',
       label: 'Dashboard',
       icon: LayoutDashboard,
-      roles: ['admin', 'hod', 'faculty', 'lab_assistant', 'student']
+      roles: ['admin', 'hod', 'faculty', 'lab_assistant', 'student', 'caretaker']
+    },
+    {
+      id: 'outing-approvals',
+      label: 'Outing Approvals',
+      icon: ClipboardCheck,
+      roles: ['caretaker']
     },
     {
       id: 'allocated_courses',
@@ -188,10 +206,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
       badgeVariant: 'green'
     },
     {
+      id: 'outing',
+      label: 'Non-Local Outing',
+      icon: PlaneTakeoff,
+      roles: ['student'],
+      section: 'GOVERNANCE & SUPPORT'
+    },
+    {
       id: 'announcements',
       label: 'Circulars & Notices',
       icon: Megaphone,
-      roles: ['admin', 'hod', 'faculty', 'lab_assistant', 'student'],
+      roles: ['admin', 'hod', 'faculty', 'lab_assistant', 'student', 'caretaker', 'security_guard'],
       section: 'GOVERNANCE & SUPPORT',
       badge: unreadCircularsCount > 0 ? (unreadCircularsCount > 9 ? '9+' : unreadCircularsCount) : undefined,
       badgeVariant: 'red'
@@ -200,7 +225,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'profile',
       label: 'Official Profile',
       icon: User,
-      roles: ['admin', 'hod', 'faculty', 'lab_assistant', 'student'],
+      roles: ['admin', 'hod', 'faculty', 'lab_assistant', 'student', 'caretaker', 'security_guard'],
       section: 'GOVERNANCE & SUPPORT'
     }
   ];

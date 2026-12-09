@@ -1,4 +1,4 @@
-export type UserRole = 'admin' | 'hod' | 'faculty' | 'lab_assistant' | 'student';
+export type UserRole = 'admin' | 'hod' | 'faculty' | 'lab_assistant' | 'student' | 'caretaker' | 'security_guard';
 
 export interface UserProfile {
   id: string;
@@ -58,6 +58,9 @@ export interface UserProfile {
   mentorDepartment?: string;
   mentorAssignedAt?: string;
   mentorshipProfile?: StudentMentorshipProfile;
+
+  // Caretaker Signature Preference
+  savedSignatureDataUrl?: string;
 }
 
 export interface StudentMentorshipProfile {
@@ -652,5 +655,66 @@ export interface InternalAudit {
   updatedAt?: any;
   createdBy: string;
   createdByName: string;
+}
+
+export type OutingStatus = 'pending' | 'approved' | 'rejected';
+
+export type GateMovementStatus = 'not_departed' | 'checked_out' | 'checked_in';
+
+export interface OutingRequest {
+  id: string;
+  studentUid: string;
+  studentName: string;
+  studentPhotoUrl?: string;
+  usn: string;
+  departmentCode: string;
+  semester: number;
+  studentEmail: string;
+  studentPhone: string;
+  hostelBlock: string;
+  roomNumber: string;
+  outingType: 'non-local';
+  destinationCity: string;
+  destinationAddress: string;
+  reason: string;
+  modeOfTransport: string;
+  departureDateTime: string;
+  expectedReturnDateTime: string;
+  parentName: string;
+  parentPhone: string;
+  parentInformedConfirmed: boolean;
+  status: OutingStatus;
+  passCode?: string;
+  caretakerUid?: string;
+  caretakerName?: string;
+  caretakerSignatureDataUrl?: string;
+  caretakerRemarks?: string;
+  parentVerifiedByCaretaker?: boolean;
+  verifiedAt?: string;
+  gateStatus?: GateMovementStatus;
+  checkedOutAt?: string;
+  checkedOutByUid?: string;
+  checkedOutByName?: string;
+  checkedInAt?: string;
+  checkedInByUid?: string;
+  checkedInByName?: string;
+  gateRemarks?: string;
+  createdAt: string;
+  updatedAt?: any;
+}
+
+export interface GateScanLog {
+  id: string;
+  outingId: string;
+  gatePassCode: string;
+  studentUid: string;
+  studentName: string;
+  usn: string;
+  hostelBlock: string;
+  action: 'check_out' | 'check_in';
+  guardUid: string;
+  guardName: string;
+  remarks?: string;
+  scannedAt: string;
 }
 

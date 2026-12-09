@@ -1,23 +1,65 @@
-import { extractSyllabusFromImage } from '../server/syllabusExtraction';
+import {
+  executeSecuredSyllabusExtraction,
+  extractClientIp,
+  MAX_JSON_PAYLOAD_BYTES
+} from '../server/apiSecurity';
+
+export const config = {
+  api: {
+    bodyParser: {
+      sizeLimit: '15mb'
+    }
+  }
+};
 
 export default async function handler(req: any, res: any) {
-  if (req.method !== 'POST') {
-    res.status(405).json({ ok: false, error: 'Method not allowed. Use POST.' });
+  res.setHeader('Cache-Control', 'no-store');
+
+  const contentLength = Number(req.headers?.['content-length'] || 0);
+  if (Number.isFinite(contentLength) && contentLength > MAX_JSON_PAYLOAD_BYTES) {
+    res.status(413).json({ ok: false, error: 'Payload exceeds maximum allowed upload size.' });
+    return;
+  }
+
+  let parsedBody: unknown = req.body;
+  let rawByteLength: number | undefined;
+
+  try {
+    if (typeof parsedBody === 'string') {
+      rawByteLength = Buffer.byteLength(parsedBody, 'utf-8');
+      if (rawByteLength > MAX_JSON_PAYLOAD_BYTES) {
+        res.status(413).json({ ok: false, error: 'Payload exceeds maximum allowed upload size.' });
+        return;
+      }
+      parsedBody = parsedBody ? JSON.parse(parsedBody) : {};
+    } else if (parsedBody && typeof parsedBody === 'object') {
+      rawByteLength = Buffer.byteLength(JSON.stringify(parsedBody), 'utf-8');
+    }
+  } catch {
+    res.status(400).json({ ok: false, error: 'Malformed JSON request body.' });
     return;
   }
 
   try {
-    let body = req.body;
-    if (typeof body === 'string') {
-      body = JSON.parse(body);
+    const result = await executeSecuredSyllabusExtraction({
+      method: req.method,
+      headers: req.headers || {},
+      body: parsedBody,
+      rawByteLength,
+      clientIp: extractClientIp(req.headers || {}, req.socket?.remoteAddress)
+    });
+
+    if (result.headers) {
+      for (const [key, value] of Object.entries(result.headers)) {
+        res.setHeader(key, value);
+      }
     }
 
-    const result = await extractSyllabusFromImage(body);
     res.status(result.statusCode).json(result.body);
-  } catch (err: any) {
-    res.status(400).json({
+  } catch {
+    res.status(500).json({
       ok: false,
-      error: err?.message || 'Malformed request body.'
+      error: 'Unexpected server error while processing syllabus extraction.'
     });
   }
 }

@@ -421,15 +421,12 @@ Extract the syllabus into clean, well-structured JSON:
       }
     };
   } catch (err: any) {
-    console.error('[SyllabusExtraction] Gemini Vision error:', err?.message || err);
+    console.error('[SyllabusExtraction] Gemini Vision processing failed.');
     return {
       statusCode: 502,
       body: {
         ok: false,
-        error:
-          err?.message && err.message.toLowerCase().includes('api key')
-            ? 'Gemini API key is invalid or unauthorized. Please verify your API key configuration.'
-            : 'Failed to process syllabus image with AI vision. Please try again in a moment.'
+        error: 'Failed to process syllabus image with AI vision. Please try again in a moment.'
       }
     };
   }
