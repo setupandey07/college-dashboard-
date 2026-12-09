@@ -1,4 +1,4 @@
-export type UserRole = 'admin' | 'hod' | 'faculty' | 'lab_assistant' | 'student' | 'caretaker';
+export type UserRole = 'admin' | 'hod' | 'faculty' | 'lab_assistant' | 'student' | 'caretaker' | 'security_guard';
 
 export interface UserProfile {
   id: string;
@@ -659,6 +659,8 @@ export interface InternalAudit {
 
 export type OutingStatus = 'pending' | 'approved' | 'rejected';
 
+export type GateMovementStatus = 'not_departed' | 'checked_out' | 'checked_in';
+
 export interface OutingRequest {
   id: string;
   studentUid: string;
@@ -689,7 +691,30 @@ export interface OutingRequest {
   caretakerRemarks?: string;
   parentVerifiedByCaretaker?: boolean;
   verifiedAt?: string;
+  gateStatus?: GateMovementStatus;
+  checkedOutAt?: string;
+  checkedOutByUid?: string;
+  checkedOutByName?: string;
+  checkedInAt?: string;
+  checkedInByUid?: string;
+  checkedInByName?: string;
+  gateRemarks?: string;
   createdAt: string;
   updatedAt?: any;
+}
+
+export interface GateScanLog {
+  id: string;
+  outingId: string;
+  gatePassCode: string;
+  studentUid: string;
+  studentName: string;
+  usn: string;
+  hostelBlock: string;
+  action: 'check_out' | 'check_in';
+  guardUid: string;
+  guardName: string;
+  remarks?: string;
+  scannedAt: string;
 }
 

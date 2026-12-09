@@ -40,6 +40,8 @@ export const CompleteProfilePage: React.FC = () => {
 
   const isStudent = currentUser.role === 'student' || actualRole === 'student';
   const isCaretaker = currentUser.role === 'caretaker' || actualRole === 'caretaker';
+  const isSecurityGuard = currentUser.role === 'security_guard' || actualRole === 'security_guard';
+  const isNonAcademicStaff = isCaretaker || isSecurityGuard;
   const isLabAssistant = currentUser.role === 'lab_assistant' || actualRole === 'lab_assistant';
   const isFaculty = currentUser.role === 'faculty' || actualRole === 'faculty';
   const isHod = currentUser.role === 'hod' || actualRole === 'hod';
@@ -248,12 +250,12 @@ export const CompleteProfilePage: React.FC = () => {
     const errors: Record<string, string> = {};
 
     // 1. Validate Academic Placement
-    if (!isCaretaker && !selectedDeptCode) {
+    if (!isNonAcademicStaff && !selectedDeptCode) {
       errors.department = 'Academic Department is required. Please choose your department.';
     }
 
     const chosenDept = availableDepts.find(d => d.code.toUpperCase() === selectedDeptCode.toUpperCase());
-    if (!isCaretaker && selectedDeptCode && !chosenDept) {
+    if (!isNonAcademicStaff && selectedDeptCode && !chosenDept) {
       errors.department = 'Please select a valid department from the authorized institutional list.';
     }
 
@@ -340,7 +342,7 @@ export const CompleteProfilePage: React.FC = () => {
     setIsSubmitting(true);
 
     try {
-      if (!isCaretaker && !chosenDept) {
+      if (!isNonAcademicStaff && !chosenDept) {
         throw new Error('Selected academic department is not recognized in the database.');
       }
 
@@ -350,8 +352,16 @@ export const CompleteProfilePage: React.FC = () => {
       const assignedCodes = selectedSubjectObjs.map(s => s.code);
 
       const updates: Partial<UserProfile> = {
-        department: isCaretaker ? (chosenDept?.name || 'Hostel Affairs') : chosenDept!.name,
-        departmentCode: isCaretaker ? (chosenDept?.code || 'HOSTEL') : chosenDept!.code,
+        department: isSecurityGuard
+          ? (chosenDept?.name || 'Campus Security')
+          : isCaretaker
+          ? (chosenDept?.name || 'Hostel Affairs')
+          : chosenDept!.name,
+        departmentCode: isSecurityGuard
+          ? (chosenDept?.code || 'SECURITY')
+          : isCaretaker
+          ? (chosenDept?.code || 'HOSTEL')
+          : chosenDept!.code,
         phone: phoneResult.normalized || effectivePhone,
         dateOfBirth: dateOfBirth || undefined,
         gender: gender || 'prefer_not_to_say',
@@ -362,7 +372,10 @@ export const CompleteProfilePage: React.FC = () => {
         isProfileComplete: true
       };
 
-      if (isCaretaker) {
+      if (isSecurityGuard) {
+        updates.designation = 'Main Gate Security Guard';
+        updates.hasCompletedSubjectOnboarding = true;
+      } else if (isCaretaker) {
         updates.designation = 'Hostel Caretaker';
         updates.hasCompletedSubjectOnboarding = true;
       } else if (isStudent) {
@@ -438,6 +451,8 @@ export const CompleteProfilePage: React.FC = () => {
 
   const roleTitle = currentUser.role === 'student'
     ? 'Student'
+    : currentUser.role === 'security_guard'
+    ? 'Main Gate Security Guard'
     : currentUser.role === 'caretaker'
     ? 'Hostel Caretaker'
     : currentUser.role === 'hod'

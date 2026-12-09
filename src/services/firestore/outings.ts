@@ -1,20 +1,26 @@
 import {
   collection,
   doc,
+  getDoc,
+  getDocs,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
   setDoc,
   Unsubscribe,
   updateDoc,
-  where
+  where,
+  writeBatch
 } from 'firebase/firestore';
 import { compareDatesDesc } from '../../lib/dateUtils';
 import { handleFirestoreError, OperationType } from '../../lib/errors';
 import { db, sanitizeForFirestore } from '../../lib/firebase';
-import { OutingRequest } from '../../types';
+import { extractGatePassCodeFromQrPayload } from '../../lib/gatePassVerification';
+import { GateMovementStatus, GateScanLog, OutingRequest } from '../../types';
 
 const COLLECTION = 'outingRequests';
+const GATE_LOGS_COLLECTION = 'gateScanLogs';
 
 function toIsoTimestamp(val: unknown, fallback = ''): string {
   if (!val) return fallback;
@@ -79,6 +85,14 @@ function parseOutingDoc(docSnap: any): OutingRequest {
       ? { parentVerifiedByCaretaker: data.parentVerifiedByCaretaker }
       : {}),
     ...(data.verifiedAt ? { verifiedAt: toIsoTimestamp(data.verifiedAt) } : {}),
+    ...(data.gateStatus ? { gateStatus: data.gateStatus as GateMovementStatus } : {}),
+    ...(data.checkedOutAt ? { checkedOutAt: toIsoTimestamp(data.checkedOutAt) } : {}),
+    ...(data.checkedOutByUid ? { checkedOutByUid: String(data.checkedOutByUid) } : {}),
+    ...(data.checkedOutByName ? { checkedOutByName: String(data.checkedOutByName) } : {}),
+    ...(data.checkedInAt ? { checkedInAt: toIsoTimestamp(data.checkedInAt) } : {}),
+    ...(data.checkedInByUid ? { checkedInByUid: String(data.checkedInByUid) } : {}),
+    ...(data.checkedInByName ? { checkedInByName: String(data.checkedInByName) } : {}),
+    ...(data.gateRemarks !== undefined ? { gateRemarks: String(data.gateRemarks) } : {}),
     createdAt: toIsoTimestamp(data.createdAt, new Date().toISOString()),
     updatedAt: toIsoTimestamp(data.updatedAt)
   };
@@ -96,6 +110,14 @@ export type CreateOutingRequestInput = Omit<
   | 'caretakerRemarks'
   | 'parentVerifiedByCaretaker'
   | 'verifiedAt'
+  | 'gateStatus'
+  | 'checkedOutAt'
+  | 'checkedOutByUid'
+  | 'checkedOutByName'
+  | 'checkedInAt'
+  | 'checkedInByUid'
+  | 'checkedInByName'
+  | 'gateRemarks'
   | 'createdAt'
   | 'updatedAt'
 > & { id?: string };
@@ -308,5 +330,208 @@ export async function rejectOutingRequest(
     );
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+function parseGateScanLogDoc(docSnap: any): GateScanLog {
+  const data = docSnap.data() || {};
+  return {
+    id: docSnap.id,
+    outingId: String(data.outingId || ''),
+    gatePassCode: String(data.gatePassCode || ''),
+    studentUid: String(data.studentUid || ''),
+    studentName: String(data.studentName || ''),
+    usn: String(data.usn || ''),
+    hostelBlock: String(data.hostelBlock || ''),
+    action: data.action === 'check_in' ? 'check_in' : 'check_out',
+    guardUid: String(data.guardUid || ''),
+    guardName: String(data.guardName || ''),
+    ...(data.remarks ? { remarks: String(data.remarks) } : {}),
+    scannedAt: toIsoTimestamp(data.scannedAt, new Date().toISOString())
+  };
+}
+
+/**
+ * Finds an OutingRequest by scanned Gate Pass code (plain or JSON/URL QR payload).
+ */
+export async function findOutingByGatePassCode(rawInput: string): Promise<OutingRequest | null> {
+  const normalizedCode =
+    extractGatePassCodeFromQrPayload(rawInput) || rawInput.trim().toUpperCase();
+  if (!normalizedCode) return null;
+
+  try {
+    const byPassCodeQuery = query(
+      collection(db, COLLECTION),
+      where('passCode', '==', normalizedCode),
+      limit(1)
+    );
+    const snap = await getDocs(byPassCodeQuery);
+    if (!snap.empty) {
+      return parseOutingDoc(snap.docs[0]);
+    }
+
+    const byLegacyFieldQuery = query(
+      collection(db, COLLECTION),
+      where('gatePassCode', '==', normalizedCode),
+      limit(1)
+    );
+    const legacySnap = await getDocs(byLegacyFieldQuery);
+    if (!legacySnap.empty) {
+      return parseOutingDoc(legacySnap.docs[0]);
+    }
+
+    return null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, COLLECTION);
+    throw error;
+  }
+}
+
+/**
+ * Records a Main Gate check-out or check-in atomically on both outingRequests and gateScanLogs.
+ */
+export async function recordGatePassMovement(
+  outingId: string,
+  action: 'check_out' | 'check_in',
+  guard: { uid: string; name: string },
+  remarks?: string
+): Promise<void> {
+  if (!outingId || !guard?.uid || !guard?.name) {
+    throw new Error('Outing ID and authenticated security guard details are required.');
+  }
+
+  const outingPath = `${COLLECTION}/${outingId}`;
+  const outingRef = doc(db, COLLECTION, outingId);
+
+  let snap;
+  try {
+    snap = await getDoc(outingRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, outingPath);
+    throw error;
+  }
+
+  if (!snap.exists()) {
+    throw new Error('Outing request matching this Gate Pass was not found.');
+  }
+
+  const outing = parseOutingDoc(snap);
+  if (outing.status !== 'approved') {
+    throw new Error('Only Caretaker-approved Gate Passes can be scanned at the Main Gate.');
+  }
+
+  const currentGateStatus = outing.gateStatus || 'not_departed';
+  if (action === 'check_out' && currentGateStatus !== 'not_departed') {
+    throw new Error('Student has already checked out on this Gate Pass.');
+  }
+  if (action === 'check_in' && currentGateStatus !== 'checked_out') {
+    throw new Error('Student must be checked out before recording Main Gate return check-in.');
+  }
+
+  const nowIso = new Date().toISOString();
+  const cleanRemarks = remarks?.trim() || '';
+  const logId = `glog-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+  const logRef = doc(db, GATE_LOGS_COLLECTION, logId);
+  const effectivePassCode = String(outing.passCode || (snap.data() as any)?.gatePassCode || '');
+
+  const batch = writeBatch(db);
+  batch.update(
+    outingRef,
+    sanitizeForFirestore({
+      gateStatus: action === 'check_out' ? 'checked_out' : 'checked_in',
+      ...(action === 'check_out'
+        ? {
+            checkedOutAt: nowIso,
+            checkedOutByUid: guard.uid,
+            checkedOutByName: guard.name
+          }
+        : {
+            checkedInAt: nowIso,
+            checkedInByUid: guard.uid,
+            checkedInByName: guard.name
+          }),
+      ...(cleanRemarks ? { gateRemarks: cleanRemarks } : {}),
+      updatedAt: serverTimestamp()
+    })
+  );
+
+  batch.set(
+    logRef,
+    sanitizeForFirestore({
+      id: logId,
+      outingId,
+      gatePassCode: effectivePassCode,
+      studentUid: outing.studentUid,
+      studentName: outing.studentName,
+      usn: outing.usn,
+      hostelBlock: outing.hostelBlock,
+      action,
+      guardUid: guard.uid,
+      guardName: guard.name,
+      ...(cleanRemarks ? { remarks: cleanRemarks } : {}),
+      scannedAt: nowIso
+    })
+  );
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, outingPath);
+    throw error;
+  }
+}
+
+export function subscribeRecentGateScanLogs(
+  limitCount: number,
+  onData: (logs: GateScanLog[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  try {
+    const q = query(collection(db, GATE_LOGS_COLLECTION));
+    return onSnapshot(
+      q,
+      (snapshot) => {
+        const list = snapshot.docs.map(parseGateScanLogDoc);
+        list.sort((a, b) => compareDatesDesc(a.scannedAt, b.scannedAt));
+        onData(limitCount > 0 ? list.slice(0, limitCount) : list);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, GATE_LOGS_COLLECTION);
+        } catch (err: any) {
+          if (onError) onError(err);
+        }
+      }
+    );
+  } catch (err: any) {
+    if (onError) onError(err);
+    return () => {};
+  }
+}
+
+export function subscribeActiveCheckedOutOutings(
+  onData: (outings: OutingRequest[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  try {
+    const q = query(collection(db, COLLECTION), where('gateStatus', '==', 'checked_out'));
+    return onSnapshot(
+      q,
+      (snapshot) => {
+        const list = snapshot.docs.map(parseOutingDoc);
+        list.sort((a, b) => compareDatesDesc(a.checkedOutAt || a.createdAt, b.checkedOutAt || b.createdAt));
+        onData(list);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, COLLECTION);
+        } catch (err: any) {
+          if (onError) onError(err);
+        }
+      }
+    );
+  } catch (err: any) {
+    if (onError) onError(err);
+    return () => {};
   }
 }

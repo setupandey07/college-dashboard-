@@ -21,6 +21,7 @@ import { handlePhoneKeyDown, sanitizePhoneInput } from '../../lib/phoneValidatio
 import { createOutingRequest, subscribeStudentOutings } from '../../services/firestore/outings';
 import { OutingRequest, OutingStatus } from '../../types';
 import { OutingGatePassCard } from '../outing/OutingGatePassCard';
+import { GateMovementBadge } from '../outing/GateMovementBadge';
 import { validateOutingFormInput } from '../outing/outingValidation';
 
 const TRANSPORT_MODES = ['Train', 'Bus', 'Flight', 'Personal Vehicle', 'Other'] as const;
@@ -642,6 +643,13 @@ export const OutingModule: React.FC = () => {
                           Pass Code
                         </span>
                         <span className="font-mono text-xs font-bold text-emerald-900">{item.passCode}</span>
+                      </div>
+                    )}
+
+                    {(item.gateStatus || item.status === 'approved') && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-slate-400 font-medium">Gate Movement:</span>
+                        <GateMovementBadge outing={item} />
                       </div>
                     )}
 

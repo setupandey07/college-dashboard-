@@ -20,7 +20,8 @@ import {
   Sparkles,
   BarChart3,
   PlaneTakeoff,
-  ClipboardCheck
+  ClipboardCheck,
+  QrCode
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useAcademicData } from '../../context/AcademicDataContext';
@@ -44,6 +45,7 @@ export type NavTab =
   | 'mentor_insight'
   | 'outing'
   | 'outing-approvals'
+  | 'gate-scanner'
   | 'reports'
   | 'announcements'
   | 'lab_ops'
@@ -92,6 +94,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const unreadCircularsCount = unreadNotificationCount;
 
   const menuItems: MenuItem[] = [
+    {
+      id: 'gate-scanner',
+      label: 'Main Gate Scanner',
+      icon: QrCode,
+      roles: ['security_guard', 'admin']
+    },
     {
       id: 'dashboard',
       label: 'Dashboard',
@@ -208,7 +216,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'announcements',
       label: 'Circulars & Notices',
       icon: Megaphone,
-      roles: ['admin', 'hod', 'faculty', 'lab_assistant', 'student', 'caretaker'],
+      roles: ['admin', 'hod', 'faculty', 'lab_assistant', 'student', 'caretaker', 'security_guard'],
       section: 'GOVERNANCE & SUPPORT',
       badge: unreadCircularsCount > 0 ? (unreadCircularsCount > 9 ? '9+' : unreadCircularsCount) : undefined,
       badgeVariant: 'red'
@@ -217,7 +225,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'profile',
       label: 'Official Profile',
       icon: User,
-      roles: ['admin', 'hod', 'faculty', 'lab_assistant', 'student', 'caretaker'],
+      roles: ['admin', 'hod', 'faculty', 'lab_assistant', 'student', 'caretaker', 'security_guard'],
       section: 'GOVERNANCE & SUPPORT'
     }
   ];

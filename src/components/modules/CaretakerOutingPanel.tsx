@@ -29,6 +29,7 @@ import {
 } from '../../services/firestore/outings';
 import { OutingRequest, OutingStatus } from '../../types';
 import { OutingGatePassCard } from '../outing/OutingGatePassCard';
+import { GateMovementBadge } from '../outing/GateMovementBadge';
 import { SignaturePad } from '../outing/SignaturePad';
 
 export type OutingFilterTab = 'pending' | 'approved' | 'rejected' | 'all';
@@ -466,6 +467,7 @@ export const CaretakerOutingPanel: React.FC<CaretakerOutingPanelProps> = ({
                       >
                         {badge.label}
                       </span>
+                      <GateMovementBadge outing={item} />
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">

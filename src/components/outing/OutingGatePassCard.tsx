@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { OutingRequest } from '../../types';
+import { GateMovementBadge } from './GateMovementBadge';
 
 export interface OutingGatePassCardProps {
   outing: OutingRequest;
@@ -458,6 +459,15 @@ export const OutingGatePassCard: React.FC<OutingGatePassCardProps> = ({ outing, 
 
                 <span className="text-slate-600 font-medium">Verified At:</span>
                 <span className="font-medium text-slate-900">{formatPassDateTime(outing.verifiedAt)}</span>
+
+                {(outing.gateStatus || outing.status === 'approved') && (
+                  <>
+                    <span className="text-slate-600 font-medium">Main Gate:</span>
+                    <div>
+                      <GateMovementBadge outing={outing} />
+                    </div>
+                  </>
+                )}
               </div>
             </div>
           </div>

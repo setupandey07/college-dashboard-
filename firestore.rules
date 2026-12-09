@@ -63,6 +63,14 @@ service cloud.firestore {
       return isSignedIn() && getUserRole() == 'caretaker';
     }
 
+    function isHod() {
+      return isSignedIn() && getUserRole() == 'hod';
+    }
+
+    function isSecurityGuard() {
+      return isSignedIn() && getUserRole() == 'security_guard';
+    }
+
     function getUserDeptCode() {
       return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
         ? (
@@ -589,9 +597,40 @@ service cloud.firestore {
 
     // 22. Non-Local Outing Requests & Caretaker-Signed Gate Passes
     match /outingRequests/{requestId} {
+      function isValidSecurityGuardGateUpdate() {
+        return isSecurityGuard()
+          && resource != null
+          && existing().status == 'approved'
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'gateStatus',
+            'checkedOutAt',
+            'checkedOutByUid',
+            'checkedOutByName',
+            'checkedInAt',
+            'checkedInByUid',
+            'checkedInByName',
+            'gateRemarks',
+            'updatedAt'
+          ])
+          && (
+            (
+              incoming().gateStatus == 'checked_out' &&
+              (!('gateStatus' in existing()) || existing().gateStatus == 'not_departed') &&
+              incoming().checkedOutByUid == request.auth.uid
+            ) ||
+            (
+              incoming().gateStatus == 'checked_in' &&
+              ('gateStatus' in existing()) &&
+              existing().gateStatus == 'checked_out' &&
+              incoming().checkedInByUid == request.auth.uid
+            )
+          );
+      }
+
       allow read: if isSignedIn() && (
         (resource != null && resource.data.studentUid == request.auth.uid) ||
         isCaretaker() ||
+        isSecurityGuard() ||
         isAdmin()
       );
       allow create: if isSignedIn()
@@ -604,10 +643,27 @@ service cloud.firestore {
           'caretakerUid',
           'caretakerName',
           'caretakerSignatureDataUrl',
-          'verifiedAt'
+          'verifiedAt',
+          'gateStatus',
+          'checkedOutAt',
+          'checkedOutByUid',
+          'checkedOutByName',
+          'checkedInAt',
+          'checkedInByUid',
+          'checkedInByName',
+          'gateRemarks'
         ]);
-      allow update: if isCaretaker() || isAdmin();
+      allow update: if isCaretaker() || isAdmin() || isValidSecurityGuardGateUpdate();
       allow delete: if isAdmin();
+    }
+
+    // 23. Immutable Main Gate QR Scan Audit Logs
+    match /gateScanLogs/{logId} {
+      allow read: if isSecurityGuard() || isCaretaker() || isHod() || isAdmin();
+      allow create: if (isSecurityGuard() || isAdmin())
+        && incoming().guardUid == request.auth.uid
+        && incoming().action in ['check_out', 'check_in'];
+      allow update, delete: if false;
     }
   }
 }
