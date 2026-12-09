@@ -575,6 +575,50 @@ service cloud.firestore {
 
     // 22. Student Complaints & Campus Problem Helpdesk
     match /campusComplaints/{complaintId} {
+      function isComplaintOwnerStudent() {
+        return isSignedIn()
+          && getUserRole() == 'student'
+          && resource != null
+          && existing().studentUid == request.auth.uid;
+      }
+
+      function isStudentComplaintRatingUpdate() {
+        return existing().status == 'resolved'
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'studentRating',
+            'studentFeedback',
+            'updatedAt'
+          ])
+          && incoming().studentRating is int
+          && incoming().studentRating >= 1
+          && incoming().studentRating <= 5
+          && (
+            !incoming().diff(existing()).affectedKeys().hasAny(['studentFeedback']) ||
+            (incoming().studentFeedback is string && incoming().studentFeedback.size() <= 500)
+          );
+      }
+
+      function isStudentComplaintReopenUpdate() {
+        return (existing().status == 'resolved' || existing().status == 'rejected')
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status',
+            'reopenCount',
+            'reopenReason',
+            'updatedAt'
+          ])
+          && incoming().status == 'open'
+          && incoming().reopenReason is string
+          && incoming().reopenReason.matches('[\\s\\S]*\\S[\\s\\S]*')
+          && incoming().reopenReason.size() <= 500
+          && incoming().reopenCount is int
+          && incoming().reopenCount == (
+            ('reopenCount' in existing() && existing().reopenCount is int)
+              ? existing().reopenCount
+              : 0
+          ) + 1
+          && incoming().reopenCount <= 2;
+      }
+
       allow read: if isSignedIn() && (
         (resource != null && resource.data.studentUid == request.auth.uid) ||
         isAdmin() ||
@@ -590,9 +634,18 @@ service cloud.firestore {
           'handledByUid',
           'handledByName',
           'resolutionRemarks',
-          'resolvedAt'
+          'resolvedAt',
+          'studentRating',
+          'studentFeedback',
+          'reopenCount',
+          'reopenReason'
         ]);
-      allow update: if isAdmin() || isHod() || isCaretaker();
+      allow update: if isAdmin() || isHod() || isCaretaker() || (
+        isComplaintOwnerStudent() && (
+          isStudentComplaintRatingUpdate() ||
+          isStudentComplaintReopenUpdate()
+        )
+      );
       allow delete: if isAdmin();
     }
   }

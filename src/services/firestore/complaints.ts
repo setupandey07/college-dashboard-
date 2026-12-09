@@ -90,6 +90,10 @@ function parseComplaintDoc(docSnap: any): CampusComplaint {
       ? { resolutionRemarks: String(data.resolutionRemarks) }
       : {}),
     ...(data.resolvedAt ? { resolvedAt: toIsoTimestamp(data.resolvedAt) } : {}),
+    ...(typeof data.studentRating === 'number' ? { studentRating: data.studentRating } : {}),
+    ...(data.studentFeedback ? { studentFeedback: String(data.studentFeedback) } : {}),
+    ...(typeof data.reopenCount === 'number' ? { reopenCount: data.reopenCount } : {}),
+    ...(data.reopenReason ? { reopenReason: String(data.reopenReason) } : {}),
     createdAt: toIsoTimestamp(data.createdAt, new Date().toISOString()),
     updatedAt: toIsoTimestamp(data.updatedAt)
   };
@@ -257,6 +261,80 @@ export async function updateComplaintStatus(
           ? { resolutionRemarks: payload.resolutionRemarks.trim() }
           : {}),
         ...(isTerminalState ? { resolvedAt: new Date().toISOString() } : {}),
+        updatedAt: serverTimestamp()
+      })
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+    throw error;
+  }
+}
+
+export interface SubmitComplaintFeedbackPayload {
+  studentRating: number;
+  studentFeedback?: string;
+}
+
+export async function submitComplaintFeedback(
+  complaintId: string,
+  payload: SubmitComplaintFeedbackPayload
+): Promise<void> {
+  if (!complaintId) {
+    throw new Error('Complaint ID is required.');
+  }
+  if (!Number.isInteger(payload.studentRating) || payload.studentRating < 1 || payload.studentRating > 5) {
+    throw new Error('Student satisfaction rating must be an integer between 1 and 5.');
+  }
+
+  const path = `${COLLECTION}/${complaintId}`;
+  try {
+    const docRef = doc(db, COLLECTION, complaintId);
+    await updateDoc(
+      docRef,
+      sanitizeForFirestore({
+        studentRating: payload.studentRating,
+        ...(payload.studentFeedback !== undefined
+          ? { studentFeedback: payload.studentFeedback.trim() }
+          : {}),
+        updatedAt: serverTimestamp()
+      })
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+    throw error;
+  }
+}
+
+export interface ReopenCampusComplaintPayload {
+  reopenReason: string;
+  currentReopenCount?: number;
+}
+
+export async function reopenCampusComplaint(
+  complaintId: string,
+  payload: ReopenCampusComplaintPayload
+): Promise<void> {
+  if (!complaintId) {
+    throw new Error('Complaint ID is required.');
+  }
+  if (!payload.reopenReason || !payload.reopenReason.trim()) {
+    throw new Error('Please explain why this complaint is being reopened.');
+  }
+
+  const nextReopenCount = (Number(payload.currentReopenCount) || 0) + 1;
+  if (nextReopenCount > 2) {
+    throw new Error('Maximum reopen limit (2) reached for this complaint ticket.');
+  }
+
+  const path = `${COLLECTION}/${complaintId}`;
+  try {
+    const docRef = doc(db, COLLECTION, complaintId);
+    await updateDoc(
+      docRef,
+      sanitizeForFirestore({
+        status: 'open',
+        reopenCount: nextReopenCount,
+        reopenReason: payload.reopenReason.trim(),
         updatedAt: serverTimestamp()
       })
     );

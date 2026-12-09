@@ -11,14 +11,17 @@ import {
   LifeBuoy,
   MapPin,
   Phone,
+  RotateCcw,
   Search,
   ShieldAlert,
+  Star,
   Tag,
   User,
   X,
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { isComplaintOverdue48h } from '../../lib/complaintValidation';
 import { subscribeAllComplaints, updateComplaintStatus } from '../../services/firestore/complaints';
 import {
   CampusComplaint,
@@ -27,7 +30,7 @@ import {
   ComplaintStatus,
 } from '../../types';
 
-type FilterStatusTab = 'all' | ComplaintStatus;
+type FilterStatusTab = 'all' | 'overdue' | ComplaintStatus;
 type FilterCategory = 'all' | ComplaintCategory;
 type FilterPriority = 'all' | ComplaintPriority;
 
@@ -138,6 +141,7 @@ export const ComplaintResolutionPanel: React.FC = () => {
     let resolved = 0;
     let rejected = 0;
     let urgentHigh = 0;
+    let overdue = 0;
 
     for (const c of complaints) {
       if (c.status === 'open') open += 1;
@@ -148,6 +152,10 @@ export const ComplaintResolutionPanel: React.FC = () => {
       if (c.priority === 'urgent' || c.priority === 'high') {
         urgentHigh += 1;
       }
+
+      if (isComplaintOverdue48h(c)) {
+        overdue += 1;
+      }
     }
 
     return {
@@ -156,6 +164,7 @@ export const ComplaintResolutionPanel: React.FC = () => {
       resolved,
       rejected,
       urgentHigh,
+      overdue,
       total: complaints.length,
     };
   }, [complaints]);
@@ -163,7 +172,11 @@ export const ComplaintResolutionPanel: React.FC = () => {
   const filteredComplaints = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return complaints.filter((item) => {
-      if (statusTab !== 'all' && item.status !== statusTab) return false;
+      if (statusTab === 'overdue') {
+        if (!isComplaintOverdue48h(item)) return false;
+      } else if (statusTab !== 'all' && item.status !== statusTab) {
+        return false;
+      }
       if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
       if (priorityFilter !== 'all' && item.priority !== priorityFilter) return false;
 
@@ -289,7 +302,7 @@ export const ComplaintResolutionPanel: React.FC = () => {
       )}
 
       {/* KPI Summary Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
         <div className="bg-white rounded-2xl border border-[#DCE8E0] p-4 shadow-xs">
           <span className="text-[11px] font-semibold text-blue-700 uppercase tracking-wide flex items-center gap-1.5">
             <Clock className="w-3.5 h-3.5" /> Open
@@ -302,6 +315,22 @@ export const ComplaintResolutionPanel: React.FC = () => {
           </span>
           <p className="text-2xl font-bold text-[#14382C] mt-1">{kpi.inProgress}</p>
         </div>
+        <button
+          type="button"
+          onClick={() => setStatusTab(statusTab === 'overdue' ? 'all' : 'overdue')}
+          className={`text-left rounded-2xl border p-4 shadow-xs transition-all ${
+            statusTab === 'overdue'
+              ? 'bg-red-50 border-red-400 ring-2 ring-red-500/20'
+              : kpi.overdue > 0
+              ? 'bg-amber-50/70 border-amber-300 hover:border-red-300'
+              : 'bg-white border-[#DCE8E0] hover:border-slate-300'
+          }`}
+        >
+          <span className="text-[11px] font-semibold text-red-700 uppercase tracking-wide flex items-center gap-1.5">
+            <AlertTriangle className="w-3.5 h-3.5" /> Overdue (48h+)
+          </span>
+          <p className="text-2xl font-bold text-red-700 mt-1">{kpi.overdue}</p>
+        </button>
         <div className="bg-white rounded-2xl border border-[#DCE8E0] p-4 shadow-xs">
           <span className="text-[11px] font-semibold text-emerald-700 uppercase tracking-wide flex items-center gap-1.5">
             <CheckCircle2 className="w-3.5 h-3.5" /> Resolved
@@ -314,7 +343,7 @@ export const ComplaintResolutionPanel: React.FC = () => {
           </span>
           <p className="text-2xl font-bold text-[#14382C] mt-1">{kpi.urgentHigh}</p>
         </div>
-        <div className="bg-white rounded-2xl border border-[#DCE8E0] p-4 shadow-xs col-span-2 md:col-span-1">
+        <div className="bg-white rounded-2xl border border-[#DCE8E0] p-4 shadow-xs">
           <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide flex items-center gap-1.5">
             <LifeBuoy className="w-3.5 h-3.5" /> Total Tickets
           </span>
@@ -330,6 +359,7 @@ export const ComplaintResolutionPanel: React.FC = () => {
               { id: 'all', label: `All (${kpi.total})` },
               { id: 'open', label: `Open (${kpi.open})` },
               { id: 'in_progress', label: `In Progress (${kpi.inProgress})` },
+              { id: 'overdue', label: `Overdue 48h+ (${kpi.overdue})` },
               { id: 'resolved', label: `Resolved (${kpi.resolved})` },
               { id: 'rejected', label: `Rejected (${kpi.rejected})` },
             ] as { id: FilterStatusTab; label: string }[]
@@ -340,7 +370,11 @@ export const ComplaintResolutionPanel: React.FC = () => {
               onClick={() => setStatusTab(tab.id)}
               className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-colors ${
                 statusTab === tab.id
-                  ? 'bg-[#14382C] text-white'
+                  ? tab.id === 'overdue'
+                    ? 'bg-red-700 text-white'
+                    : 'bg-[#14382C] text-white'
+                  : tab.id === 'overdue' && kpi.overdue > 0
+                  ? 'bg-red-50 text-red-700 border border-red-200 hover:bg-red-100'
                   : 'bg-[#F4F8F5] text-[#3D6052] hover:bg-[#E4EFE8]'
               }`}
             >
@@ -417,11 +451,16 @@ export const ComplaintResolutionPanel: React.FC = () => {
               const statusInfo = STATUS_META[ticket.status] || STATUS_META.open;
               const priorityInfo = PRIORITY_META[ticket.priority] || PRIORITY_META.medium;
               const isAnon = Boolean(ticket.isAnonymous);
+              const isOverdue = isComplaintOverdue48h(ticket);
 
               return (
                 <div
                   key={ticket.id}
-                  className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-slate-50/70 transition-colors"
+                  className={`p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 transition-colors ${
+                    isOverdue
+                      ? 'border-l-4 border-l-red-500 bg-red-50/25 hover:bg-red-50/40'
+                      : 'hover:bg-slate-50/70'
+                  }`}
                 >
                   <div className="space-y-2 flex-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
@@ -442,6 +481,24 @@ export const ComplaintResolutionPanel: React.FC = () => {
                       >
                         {statusInfo.label}
                       </span>
+                      {isOverdue && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-red-100 text-red-800 border border-red-300">
+                          <AlertTriangle className="w-3 h-3" />
+                          Overdue (48h+)
+                        </span>
+                      )}
+                      {(ticket.reopenCount || 0) > 0 && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-900 border border-amber-200">
+                          <RotateCcw className="w-3 h-3" />
+                          Reopened ({ticket.reopenCount}x)
+                        </span>
+                      )}
+                      {typeof ticket.studentRating === 'number' && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                          <Star className="w-3 h-3 fill-amber-400 text-amber-500" />
+                          {ticket.studentRating}/5
+                        </span>
+                      )}
                       {isAnon && (
                         <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-purple-50 text-purple-700 border border-purple-200">
                           <EyeOff className="w-3 h-3" />
@@ -530,6 +587,38 @@ export const ComplaintResolutionPanel: React.FC = () => {
             </div>
 
             <form onSubmit={handleSaveStatusUpdate} className="p-6 overflow-y-auto space-y-5 text-xs">
+              {reviewingTicket.category === 'ragging_safety' && (
+                <div className="bg-red-50 border-2 border-red-300 rounded-xl p-4 flex items-start gap-3 text-red-950 shadow-xs">
+                  <ShieldAlert className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="font-extrabold text-red-900 uppercase tracking-wide text-[11px]">
+                      Confidential Anti-Ragging &amp; Campus Safety Escalation
+                    </p>
+                    <p className="text-[11px] text-red-800 leading-relaxed">
+                      Handle this submission with strict confidentiality. Coordinate immediately with the Anti-Ragging Committee / Chief Warden and avoid disclosing reporter identity.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {isComplaintOverdue48h(reviewingTicket) && (
+                <div className="bg-amber-50 border border-amber-300 rounded-xl p-3 flex items-center gap-2.5 text-amber-900 font-semibold">
+                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+                  <span>This complaint has exceeded the 48-hour SLA target and requires priority resolution.</span>
+                </div>
+              )}
+
+              {(reviewingTicket.reopenCount || 0) > 0 && (
+                <div className="bg-amber-50/80 border border-amber-200 rounded-xl p-3 text-amber-950 space-y-0.5">
+                  <p className="font-bold">
+                    Student Reopened Ticket ({reviewingTicket.reopenCount}/2)
+                  </p>
+                  {reviewingTicket.reopenReason && (
+                    <p className="text-[11px] text-amber-900">Reason: {reviewingTicket.reopenReason}</p>
+                  )}
+                </div>
+              )}
+
               {actionError && (
                 <div className="bg-red-50 border border-red-200 rounded-xl p-3 flex items-start gap-2 text-red-800">
                   <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />

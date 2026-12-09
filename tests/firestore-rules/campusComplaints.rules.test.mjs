@@ -200,3 +200,110 @@ test('5. Admin Delete: admin can read, update, and delete complaints', async () 
   );
   await assertSucceeds(deleteDoc(doc(admin, 'campusComplaints', 'cmp_stu_2')));
 });
+
+test('6. Student Satisfaction Rating: owner can submit 1-5 rating on resolved ticket, invalid ranges or unowned updates fail', async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await setDoc(
+      doc(db, 'campusComplaints', 'cmp_stu_1_resolved'),
+      validComplaintPayload('uid_stu_1', { id: 'cmp_stu_1_resolved', status: 'resolved' })
+    );
+  });
+
+  const stu1 = testEnv.authenticatedContext('uid_stu_1').firestore();
+  const stu2 = testEnv.authenticatedContext('uid_stu_2').firestore();
+
+  // Rating out of bounds (0, 6) or on open ticket denied
+  await assertFails(updateDoc(doc(stu1, 'campusComplaints', 'cmp_stu_1'), { studentRating: 5 }));
+  await assertFails(updateDoc(doc(stu1, 'campusComplaints', 'cmp_stu_1_resolved'), { studentRating: 0 }));
+  await assertFails(updateDoc(doc(stu1, 'campusComplaints', 'cmp_stu_1_resolved'), { studentRating: 6 }));
+
+  // Another student cannot rate uid_stu_1's ticket
+  await assertFails(updateDoc(doc(stu2, 'campusComplaints', 'cmp_stu_1_resolved'), { studentRating: 5 }));
+
+  // Owning student cannot piggyback extra fields when rating
+  await assertFails(
+    updateDoc(doc(stu1, 'campusComplaints', 'cmp_stu_1_resolved'), {
+      studentRating: 5,
+      status: 'open',
+    })
+  );
+
+  // Valid 1-5 rating + optional feedback succeeds
+  await assertSucceeds(
+    updateDoc(doc(stu1, 'campusComplaints', 'cmp_stu_1_resolved'), {
+      studentRating: 4,
+      studentFeedback: 'Resolved quickly by hostel maintenance.',
+    })
+  );
+});
+
+test('7. Student Reopen: owner can reopen resolved/rejected up to 2 times with reason, >2 reopens or tampered edits denied', async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await setDoc(
+      doc(db, 'campusComplaints', 'cmp_reopen_ok'),
+      validComplaintPayload('uid_stu_1', { id: 'cmp_reopen_ok', status: 'resolved', reopenCount: 1 })
+    );
+    await setDoc(
+      doc(db, 'campusComplaints', 'cmp_reopen_maxed'),
+      validComplaintPayload('uid_stu_1', { id: 'cmp_reopen_maxed', status: 'rejected', reopenCount: 2 })
+    );
+  });
+
+  const stu1 = testEnv.authenticatedContext('uid_stu_1').firestore();
+  const stu2 = testEnv.authenticatedContext('uid_stu_2').firestore();
+
+  // Blank reason or non-incrementing reopenCount denied
+  await assertFails(
+    updateDoc(doc(stu1, 'campusComplaints', 'cmp_reopen_ok'), {
+      status: 'open',
+      reopenCount: 2,
+      reopenReason: '   ',
+    })
+  );
+  await assertFails(
+    updateDoc(doc(stu1, 'campusComplaints', 'cmp_reopen_ok'), {
+      status: 'open',
+      reopenCount: 1,
+      reopenReason: 'Issue came back',
+    })
+  );
+
+  // Cannot reopen beyond max limit of 2
+  await assertFails(
+    updateDoc(doc(stu1, 'campusComplaints', 'cmp_reopen_maxed'), {
+      status: 'open',
+      reopenCount: 3,
+      reopenReason: 'Trying third reopen',
+    })
+  );
+
+  // Another student cannot reopen uid_stu_1's ticket
+  await assertFails(
+    updateDoc(doc(stu2, 'campusComplaints', 'cmp_reopen_ok'), {
+      status: 'open',
+      reopenCount: 2,
+      reopenReason: 'Cross-student attempt',
+    })
+  );
+
+  // Cannot mutate extra fields (like title) while reopening
+  await assertFails(
+    updateDoc(doc(stu1, 'campusComplaints', 'cmp_reopen_ok'), {
+      status: 'open',
+      reopenCount: 2,
+      reopenReason: 'Valid reason',
+      title: 'Hijacked title',
+    })
+  );
+
+  // Valid 2nd reopen succeeds
+  await assertSucceeds(
+    updateDoc(doc(stu1, 'campusComplaints', 'cmp_reopen_ok'), {
+      status: 'open',
+      reopenCount: 2,
+      reopenReason: 'Wi-Fi dropped again after maintenance left.',
+    })
+  );
+});

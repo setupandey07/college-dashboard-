@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   ComplaintFormValidationInput,
+  isComplaintOverdue48h,
   isValidComplaintTicketCode,
   MAX_COMPLAINT_EVIDENCE_BYTES,
   validateComplaintFormInput,
@@ -94,4 +95,18 @@ test('validateComplaintFormInput checks optional evidence MIME type and < 5 MB l
     ) || '',
     /5 MB/i
   );
+});
+
+test('isComplaintOverdue48h identifies open/in_progress tickets strictly older than 48 hours', () => {
+  const now = new Date('2026-12-09T12:00:00.000Z').getTime();
+  const hoursAgo = (h: number) => new Date(now - h * 60 * 60 * 1000).toISOString();
+
+  assert.equal(isComplaintOverdue48h({ status: 'open', createdAt: hoursAgo(47.5) }, now), false);
+  assert.equal(isComplaintOverdue48h({ status: 'open', createdAt: hoursAgo(48) }, now), false);
+  assert.equal(isComplaintOverdue48h({ status: 'open', createdAt: hoursAgo(48.1) }, now), true);
+  assert.equal(isComplaintOverdue48h({ status: 'in_progress', createdAt: hoursAgo(60) }, now), true);
+
+  // Resolved or rejected tickets are never flagged overdue regardless of age
+  assert.equal(isComplaintOverdue48h({ status: 'resolved', createdAt: hoursAgo(120) }, now), false);
+  assert.equal(isComplaintOverdue48h({ status: 'rejected', createdAt: hoursAgo(120) }, now), false);
 });

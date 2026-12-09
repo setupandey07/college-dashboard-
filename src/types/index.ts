@@ -688,6 +688,10 @@ export interface CampusComplaint {
   handledByName?: string;
   resolutionRemarks?: string;
   resolvedAt?: string;
+  studentRating?: number;
+  studentFeedback?: string;
+  reopenCount?: number;
+  reopenReason?: string;
   createdAt: string;
   updatedAt?: any;
 }

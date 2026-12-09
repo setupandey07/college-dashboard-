@@ -56,3 +56,21 @@ export function isValidComplaintTicketCode(ticketCode?: string | null): boolean 
   if (!ticketCode) return false;
   return /^CMP-\d{4}-\d{4}$/.test(ticketCode.trim().toUpperCase());
 }
+
+export const SLA_OVERDUE_MS = 48 * 60 * 60 * 1000;
+
+/**
+ * Returns true if an open or in-progress complaint is older than 48 hours.
+ */
+export function isComplaintOverdue48h(
+  complaint: { status: string; createdAt?: string },
+  nowMs = Date.now()
+): boolean {
+  if (complaint.status !== 'open' && complaint.status !== 'in_progress') {
+    return false;
+  }
+  if (!complaint.createdAt) return false;
+  const createdMs = new Date(complaint.createdAt).getTime();
+  if (isNaN(createdMs)) return false;
+  return nowMs - createdMs > SLA_OVERDUE_MS;
+}

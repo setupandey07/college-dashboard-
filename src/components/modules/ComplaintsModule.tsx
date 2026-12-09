@@ -9,8 +9,10 @@ import {
   LifeBuoy,
   MapPin,
   Phone,
+  RotateCcw,
   Send,
   ShieldAlert,
+  Star,
   Tag,
   Trash2,
   X,
@@ -22,7 +24,12 @@ import {
   MAX_COMPLAINT_EVIDENCE_BYTES,
   validateComplaintFormInput,
 } from '../../lib/complaintValidation';
-import { createCampusComplaint, subscribeStudentComplaints } from '../../services/firestore/complaints';
+import {
+  createCampusComplaint,
+  reopenCampusComplaint,
+  submitComplaintFeedback,
+  subscribeStudentComplaints,
+} from '../../services/firestore/complaints';
 import { uploadComplaintEvidence } from '../../services/storage';
 import {
   CampusComplaint,
@@ -107,6 +114,14 @@ export const ComplaintsModule: React.FC = () => {
   const [ticketsError, setTicketsError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<FilterStatus>('all');
   const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
+
+  // Student rating & reopen state
+  const [ratingDrafts, setRatingDrafts] = useState<Record<string, { rating: number; feedback: string }>>({});
+  const [submittingFeedbackId, setSubmittingFeedbackId] = useState<string | null>(null);
+  const [reopeningTicketId, setReopeningTicketId] = useState<string | null>(null);
+  const [reopenReasonInput, setReopenReasonInput] = useState<string>('');
+  const [submittingReopenId, setSubmittingReopenId] = useState<string | null>(null);
+  const [trackerNotice, setTrackerNotice] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
 
   useEffect(() => {
     if (!studentPhone && currentUser?.phone) {
@@ -205,6 +220,59 @@ export const ComplaintsModule: React.FC = () => {
     }
     setEvidenceFile(null);
     setEvidencePreviewUrl(null);
+  };
+
+  const handleSubmitRating = async (ticketId: string) => {
+    setTrackerNotice(null);
+    const draft = ratingDrafts[ticketId];
+    if (!draft || draft.rating < 1 || draft.rating > 5) {
+      setTrackerNotice({ type: 'error', text: 'Please select a star rating between 1 and 5 first.' });
+      return;
+    }
+
+    setSubmittingFeedbackId(ticketId);
+    try {
+      await submitComplaintFeedback(ticketId, {
+        studentRating: draft.rating,
+        studentFeedback: draft.feedback,
+      });
+      setRatingDrafts((prev) => {
+        const next = { ...prev };
+        delete next[ticketId];
+        return next;
+      });
+      setTrackerNotice({ type: 'success', text: 'Thank you! Your resolution rating has been recorded.' });
+    } catch (err: any) {
+      setTrackerNotice({ type: 'error', text: err?.message || 'Unable to submit rating right now.' });
+    } finally {
+      setSubmittingFeedbackId(null);
+    }
+  };
+
+  const handleConfirmReopen = async (ticket: CampusComplaint) => {
+    setTrackerNotice(null);
+    if (!reopenReasonInput.trim()) {
+      setTrackerNotice({ type: 'error', text: 'Please provide a reason for reopening this complaint.' });
+      return;
+    }
+
+    setSubmittingReopenId(ticket.id);
+    try {
+      await reopenCampusComplaint(ticket.id, {
+        reopenReason: reopenReasonInput,
+        currentReopenCount: ticket.reopenCount || 0,
+      });
+      setReopeningTicketId(null);
+      setReopenReasonInput('');
+      setTrackerNotice({
+        type: 'success',
+        text: `Ticket ${ticket.ticketCode} has been reopened for staff review.`,
+      });
+    } catch (err: any) {
+      setTrackerNotice({ type: 'error', text: err?.message || 'Failed to reopen complaint ticket.' });
+    } finally {
+      setSubmittingReopenId(null);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -578,6 +646,25 @@ export const ComplaintsModule: React.FC = () => {
             </div>
           )}
 
+          {trackerNotice && (
+            <div
+              className={`rounded-xl p-3 flex items-center justify-between gap-2 text-xs border ${
+                trackerNotice.type === 'error'
+                  ? 'bg-red-50 border-red-200 text-red-800'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              }`}
+            >
+              <span>{trackerNotice.text}</span>
+              <button
+                type="button"
+                onClick={() => setTrackerNotice(null)}
+                className="font-semibold hover:underline shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
           {loadingTickets ? (
             <div className="py-10 text-center text-xs text-slate-400">Loading your complaint tickets...</div>
           ) : filteredComplaints.length === 0 ? (
@@ -680,11 +767,179 @@ export const ComplaintsModule: React.FC = () => {
                             </span>
                           )}
                         </div>
-                        {ticket.resolutionRemarks && (
+                    {ticket.resolutionRemarks && (
                           <p className="text-slate-700 leading-relaxed">
                             <span className="font-semibold">Remarks: </span>
                             {ticket.resolutionRemarks}
                           </p>
+                        )}
+                      </div>
+                    )}
+
+                    {(ticket.reopenCount || 0) > 0 && (
+                      <div className="bg-amber-50/70 border border-amber-200 rounded-xl px-3 py-2 text-[11px] text-amber-900 space-y-0.5">
+                        <p className="font-bold">
+                          Reopened ({ticket.reopenCount}/2)
+                        </p>
+                        {ticket.reopenReason && (
+                          <p className="text-amber-800">Reason: {ticket.reopenReason}</p>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Student Satisfaction Rating & Reopen Actions */}
+                    {(ticket.status === 'resolved' || ticket.status === 'rejected') && (
+                      <div className="pt-2 border-t border-slate-100 space-y-3">
+                        {ticket.status === 'resolved' && (
+                          typeof ticket.studentRating === 'number' ? (
+                            <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-50/60 border border-amber-200 rounded-xl px-3 py-2 text-[11px]">
+                              <div className="flex items-center gap-1.5 font-bold text-amber-900">
+                                <span className="flex items-center gap-0.5 text-amber-500">
+                                  {[1, 2, 3, 4, 5].map((n) => (
+                                    <Star
+                                      key={n}
+                                      className={`w-3.5 h-3.5 ${
+                                        n <= (ticket.studentRating || 0) ? 'fill-amber-400 text-amber-500' : 'text-slate-300'
+                                      }`}
+                                    />
+                                  ))}
+                                </span>
+                                <span>Your Rating: {ticket.studentRating}/5</span>
+                              </div>
+                              {ticket.studentFeedback && (
+                                <span className="text-slate-600 italic">“{ticket.studentFeedback}”</span>
+                              )}
+                            </div>
+                          ) : isRealStudentSession ? (
+                            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[11px] font-bold text-slate-700">
+                                  Rate Resolution (1–5 ★)
+                                </span>
+                                <div className="flex items-center gap-1">
+                                  {[1, 2, 3, 4, 5].map((starVal) => {
+                                    const activeRating = ratingDrafts[ticket.id]?.rating || 0;
+                                    const isSelected = starVal <= activeRating;
+                                    return (
+                                      <button
+                                        key={starVal}
+                                        type="button"
+                                        aria-label={`Rate ${starVal} stars`}
+                                        disabled={submittingFeedbackId === ticket.id}
+                                        onClick={() =>
+                                          setRatingDrafts((prev) => ({
+                                            ...prev,
+                                            [ticket.id]: {
+                                              rating: starVal,
+                                              feedback: prev[ticket.id]?.feedback || '',
+                                            },
+                                          }))
+                                        }
+                                        className="p-0.5 hover:scale-110 transition-transform"
+                                      >
+                                        <Star
+                                          className={`w-4 h-4 ${
+                                            isSelected ? 'fill-amber-400 text-amber-500' : 'text-slate-300 hover:text-amber-400'
+                                          }`}
+                                        />
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+
+                              {(ratingDrafts[ticket.id]?.rating || 0) > 0 && (
+                                <div className="flex flex-col sm:flex-row gap-2">
+                                  <input
+                                    type="text"
+                                    value={ratingDrafts[ticket.id]?.feedback || ''}
+                                    onChange={(e) =>
+                                      setRatingDrafts((prev) => ({
+                                        ...prev,
+                                        [ticket.id]: {
+                                          rating: prev[ticket.id]?.rating || 5,
+                                          feedback: e.target.value,
+                                        },
+                                      }))
+                                    }
+                                    placeholder="Optional feedback comment..."
+                                    maxLength={300}
+                                    className="flex-1 px-2.5 py-1.5 text-[11px] bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={submittingFeedbackId === ticket.id}
+                                    onClick={() => handleSubmitRating(ticket.id)}
+                                    className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-[#14382C] text-white hover:bg-[#1B4D3D] disabled:opacity-50"
+                                  >
+                                    {submittingFeedbackId === ticket.id ? 'Saving...' : 'Submit Rating'}
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          ) : null
+                        )}
+
+                        {/* Reopen Issue Action */}
+                        {isRealStudentSession && (
+                          <div>
+                            {(ticket.reopenCount || 0) >= 2 ? (
+                              <span className="text-[11px] text-slate-400 italic">
+                                Maximum reopen limit (2/2) reached for this ticket.
+                              </span>
+                            ) : reopeningTicketId === ticket.id ? (
+                              <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3 space-y-2">
+                                <label className="block text-[11px] font-bold text-amber-950">
+                                  Reason for Reopening ({2 - (ticket.reopenCount || 0)} reopen(s) remaining)
+                                </label>
+                                <textarea
+                                  rows={2}
+                                  value={reopenReasonInput}
+                                  onChange={(e) => setReopenReasonInput(e.target.value)}
+                                  placeholder="Explain why the issue persists or needs further review..."
+                                  maxLength={400}
+                                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-amber-300 rounded-lg focus:outline-none focus:border-amber-600 resize-none"
+                                />
+                                <div className="flex items-center justify-end gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={submittingReopenId === ticket.id}
+                                    onClick={() => {
+                                      setReopeningTicketId(null);
+                                      setReopenReasonInput('');
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-600 hover:bg-white"
+                                  >
+                                    Cancel
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={submittingReopenId === ticket.id}
+                                    onClick={() => handleConfirmReopen(ticket)}
+                                    className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-[11px] font-bold bg-amber-700 text-white hover:bg-amber-800 disabled:opacity-50"
+                                  >
+                                    <RotateCcw className="w-3 h-3" />
+                                    {submittingReopenId === ticket.id ? 'Reopening...' : 'Confirm Reopen'}
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="flex justify-end">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setReopeningTicketId(ticket.id);
+                                    setReopenReasonInput('');
+                                    setTrackerNotice(null);
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 transition-colors"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  Reopen Issue
+                                </button>
+                              </div>
+                            )}
+                          </div>
                         )}
                       </div>
                     )}
