@@ -227,3 +227,95 @@ npm run lint
 
 ## AI Document Intelligence Workflow
 
+The document intelligence pipeline follows a structured processing workflow.
+
+```text
+Document Upload
+      |
+      v
+Document Extraction
+      |
+      v
+OCR Processing
+      |
+      v
+Gemini AI Understanding
+      |
+      v
+Structured JSON Generation
+      |
+      v
+Server-Side Validation
+      |
+      v
+Editable Review Interface
+      |
+      v
+Human Approval
+      |
+      v
+Firestore Publishing
+```
+
+The shared document intelligence engine is designed to support multiple academic document types while keeping extraction, AI understanding, validation and publishing as separate stages.
+
+---
+
+## Security & Data Integrity
+
+AcademicCore follows role-based access control and server-side authorization.
+
+- Firebase Authentication for user identity.
+- Backend verification of authenticated users.
+- Role and department-based access restrictions.
+- Server-side authorization for sensitive operations.
+- Protected file access through signed URLs.
+- Private Supabase Storage.
+- Server-side Gemini API integration.
+- Human approval before AI-generated syllabus publishing.
+- Syllabus version archiving.
+
+---
+
+## Project Status
+
+AcademicCore is under active development.
+
+| Module | Status |
+|---|---|
+| Role-based dashboards | Existing |
+| Academic management modules | Existing |
+| Attendance and CIA management | Existing |
+| Master Notes and file storage | Implemented |
+| Shared AI Document Intelligence | Implemented |
+| Teacher AI Syllabus Generation | Implemented; integration testing ongoing |
+| Admin AI Timetable Generation | Planned |
+
+Features and integrations are subject to ongoing testing and refinement.
+
+---
+
+## Contributing
+
+Contributions, suggestions and improvements are welcome.
+
+1. Fork the repository.
+2. Create a feature branch.
+3. Make your changes.
+4. Test your implementation.
+5. Submit a pull request.
+
+Please avoid committing secrets, credentials or environment files.
+
+---
+
+## Acknowledgements
+
+- Google Gemini for AI-powered document understanding.
+- Firebase for authentication and database infrastructure.
+- Supabase for file storage.
+- Open-source contributors whose tools support the project.
+
+---
+
+**AcademicCore – Making academic management more connected, intelligent and efficient.**
