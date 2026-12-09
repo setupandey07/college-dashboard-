@@ -12,6 +12,27 @@ service firebase.storage {
       return request.auth != null;
     }
 
+    function userDocExists() {
+      return isSignedIn()
+        && firestore.exists(/databases/(default)/documents/users/$(request.auth.uid));
+    }
+
+    function getUserRole() {
+      return userDocExists()
+        ? firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role
+        : 'guest';
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        getUserRole() == 'admin' ||
+        (request.auth.token.role != null && request.auth.token.role == 'admin') ||
+        (request.auth.token.admin != null && request.auth.token.admin == true) ||
+        request.auth.token.email == 'principal@academiccore.edu' ||
+        request.auth.token.email == 'admin@academiccore.edu'
+      );
+    }
+
     // 1. Attendance session class photo evidence
     // Uploaded by faculty during attendance sessions; readable by authenticated academic staff/students
     match /attendance_evidence/{evidenceId} {
@@ -47,6 +68,20 @@ service firebase.storage {
         && request.resource.size < 10 * 1024 * 1024
         && request.resource.contentType.matches('image/(jpeg|png)');
       allow delete: if isSignedIn();
+    }
+
+    // 5. Medical Certificates & On-Duty Leave Authorization Letters (< 5 MB image or PDF)
+    match /leave_documents/{studentUid}/{fileName} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn()
+        && request.auth.uid == studentUid
+        && request.resource != null
+        && request.resource.size < 5 * 1024 * 1024
+        && (
+          request.resource.contentType.matches('image/.*') ||
+          request.resource.contentType == 'application/pdf'
+        );
+      allow update, delete: if isAdmin();
     }
   }
 }

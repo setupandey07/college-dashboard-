@@ -18,7 +18,9 @@ import {
   BookMarked,
   Compass,
   Sparkles,
-  BarChart3
+  BarChart3,
+  FileCheck2,
+  ClipboardCheck
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useAcademicData } from '../../context/AcademicDataContext';
@@ -40,6 +42,8 @@ export type NavTab =
   | 'queries'
   | 'innovation'
   | 'mentor_insight'
+  | 'medical-od-leave'
+  | 'leave-approvals'
   | 'reports'
   | 'announcements'
   | 'lab_ops'
@@ -186,6 +190,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
       section: 'GOVERNANCE & SUPPORT',
       badge: 'New',
       badgeVariant: 'green'
+    },
+    {
+      id: 'medical-od-leave',
+      label: 'Medical & OD Leave',
+      icon: FileCheck2,
+      roles: ['student'],
+      section: 'GOVERNANCE & SUPPORT'
+    },
+    {
+      id: 'leave-approvals',
+      label: 'Leave & OD Approvals',
+      icon: ClipboardCheck,
+      roles: ['faculty', 'hod', 'admin'],
+      section: 'GOVERNANCE & SUPPORT'
     },
     {
       id: 'announcements',
