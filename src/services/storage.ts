@@ -175,3 +175,37 @@ export async function uploadSyllabusImage(
   const downloadUrl = await getDownloadURL(storageRef);
   return { downloadUrl, storagePath };
 }
+
+/**
+ * Uploads optional complaint evidence photo for a student (< 5 MB, image/*).
+ * Enforces exact path matching storage.rules: complaint_evidence/{studentUid}/{timestamp}_{safeName}.
+ */
+export async function uploadComplaintEvidence(studentUid: string, file: File): Promise<string> {
+  if (!studentUid || !studentUid.trim()) {
+    throw new Error('Authenticated student UID is required to upload complaint evidence.');
+  }
+
+  const maxSizeBytes = 5 * 1024 * 1024; // Strictly < 5 MB matching storage.rules
+  if (file.size >= maxSizeBytes) {
+    throw new Error('Evidence photo must be smaller than 5 MB.');
+  }
+
+  const mime = (file.type || '').toLowerCase();
+  if (!mime.startsWith('image/')) {
+    throw new Error('Unsupported evidence format. Please select an image file.');
+  }
+
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_') || 'evidence.jpg';
+  const storagePath = `complaint_evidence/${studentUid.trim()}/${Date.now()}_${safeName}`;
+
+  try {
+    const storageRef = ref(storage, storagePath);
+    await uploadBytes(storageRef, file, { contentType: mime });
+    return await getDownloadURL(storageRef);
+  } catch (storageError: any) {
+    console.error('[Storage] Complaint evidence upload failed:', storageError);
+    throw new Error(
+      `Failed to upload complaint evidence photo: ${storageError?.message || 'Storage error'}`
+    );
+  }
+}

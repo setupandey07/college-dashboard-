@@ -40,6 +40,8 @@ import { OutingModule } from './components/modules/OutingModule';
 import { CaretakerDashboard } from './components/dashboard/CaretakerDashboard';
 import { CaretakerOutingPanel } from './components/modules/CaretakerOutingPanel';
 import { GateScannerPanel } from './components/modules/GateScannerPanel';
+import { ComplaintsModule } from './components/modules/ComplaintsModule';
+import { ComplaintResolutionPanel } from './components/modules/ComplaintResolutionPanel';
 import { UrgentNoticeModal } from './components/common/UrgentNoticeModal';
 
 const AppContent: React.FC = () => {
@@ -101,11 +103,11 @@ const AppContent: React.FC = () => {
   // Tab permissions validation when role changes (e.g. Admin visiting Student view)
   useEffect(() => {
     const roleAllowedTabs: Record<UserRole, NavTab[]> = {
-      admin: ['dashboard', 'gate-scanner', 'classrooms', 'notes', 'syllabus', 'workload', 'departments', 'users', 'queries', 'innovation', 'mentor_insight', 'reports', 'announcements', 'lab_ops', 'profile'],
-      hod: ['dashboard', 'classrooms', 'notes', 'syllabus', 'workload', 'departments', 'users', 'queries', 'innovation', 'mentor_insight', 'reports', 'announcements', 'lab_ops', 'profile'],
+      admin: ['dashboard', 'outing-approvals', 'gate-scanner', 'complaint-desk', 'classrooms', 'notes', 'syllabus', 'workload', 'departments', 'users', 'queries', 'innovation', 'mentor_insight', 'reports', 'announcements', 'lab_ops', 'profile'],
+      hod: ['dashboard', 'complaint-desk', 'classrooms', 'notes', 'syllabus', 'workload', 'departments', 'users', 'queries', 'innovation', 'mentor_insight', 'reports', 'announcements', 'lab_ops', 'profile'],
       faculty: ['dashboard', 'allocated_courses', 'classrooms', 'attendance', 'marks', 'notes', 'syllabus', 'workload', 'queries', 'innovation', 'mentor_insight', 'announcements', 'lab_ops', 'profile'],
       lab_assistant: ['dashboard', 'allocated_courses', 'classrooms', 'attendance', 'notes', 'syllabus', 'lab_ops', 'queries', 'innovation', 'mentor_insight', 'announcements', 'profile'],
-      student: ['dashboard', 'classrooms', 'attendance', 'marks', 'notes', 'syllabus', 'outing', 'queries', 'innovation', 'mentor_insight', 'announcements', 'profile'],
+      student: ['dashboard', 'classrooms', 'attendance', 'marks', 'notes', 'syllabus', 'outing', 'complaints', 'queries', 'innovation', 'mentor_insight', 'announcements', 'profile'],
       caretaker: ['dashboard', 'outing-approvals', 'announcements', 'profile'],
       security_guard: ['gate-scanner', 'announcements', 'profile']
     };
@@ -272,7 +274,7 @@ const AppContent: React.FC = () => {
               </div>
               <h2 className="text-base font-bold text-slate-900">Access Restricted</h2>
               <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
-                Hostel Outing Approvals & Online Signature Issuance are reserved for authorized Hostel Caretakers only.
+                Hostel Outing Approvals &amp; Online Signature Issuance are reserved for authorized Hostel Caretakers only.
               </p>
             </div>
           );
@@ -293,6 +295,23 @@ const AppContent: React.FC = () => {
           );
         }
         return <GateScannerPanel />;
+      case 'complaints':
+        return <ComplaintsModule />;
+      case 'complaint-desk':
+        if (currentRole !== 'admin' && currentRole !== 'hod') {
+          return (
+            <div className="bg-white p-8 rounded-2xl border border-red-200 text-center space-y-3 m-6 shadow-xs">
+              <div className="w-12 h-12 rounded-full bg-red-50 text-red-600 flex items-center justify-center mx-auto">
+                <ShieldAlert className="w-6 h-6" />
+              </div>
+              <h2 className="text-base font-bold text-slate-900">Access Restricted</h2>
+              <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
+                The Campus Complaint Resolution Desk is reserved for authorized Department Heads and Institutional Administrators only.
+              </p>
+            </div>
+          );
+        }
+        return <ComplaintResolutionPanel />;
       case 'profile':
         return <ProfileModule />;
       default:

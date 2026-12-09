@@ -21,7 +21,9 @@ import {
   BarChart3,
   PlaneTakeoff,
   ClipboardCheck,
-  QrCode
+  QrCode,
+  LifeBuoy,
+  ClipboardList
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useAcademicData } from '../../context/AcademicDataContext';
@@ -46,6 +48,8 @@ export type NavTab =
   | 'outing'
   | 'outing-approvals'
   | 'gate-scanner'
+  | 'complaints'
+  | 'complaint-desk'
   | 'reports'
   | 'announcements'
   | 'lab_ops'
@@ -210,6 +214,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Non-Local Outing',
       icon: PlaneTakeoff,
       roles: ['student'],
+      section: 'GOVERNANCE & SUPPORT'
+    },
+    {
+      id: 'complaints',
+      label: 'Complaints & Helpdesk',
+      icon: LifeBuoy,
+      roles: ['student'],
+      section: 'GOVERNANCE & SUPPORT'
+    },
+    {
+      id: 'complaint-desk',
+      label: 'Complaint Desk',
+      icon: ClipboardList,
+      roles: ['admin', 'hod'],
       section: 'GOVERNANCE & SUPPORT'
     },
     {

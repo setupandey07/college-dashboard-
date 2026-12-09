@@ -149,6 +149,10 @@ export const Header: React.FC<HeaderProps> = ({
         return 'Institutional Identity & User Directory';
       case 'queries':
         return 'Grievance Redressal & Academic Queries';
+      case 'complaints':
+        return 'Student Complaints & Campus Problem Helpdesk';
+      case 'complaint-desk':
+        return 'Campus Complaint Resolution Desk';
       case 'innovation':
         return 'Innovation Cell, R&D & Incubation Hub';
       case 'announcements':

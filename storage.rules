@@ -47,7 +47,6 @@ service firebase.storage {
         isAdmin()
       );
     }
-
     // 1. Attendance session class photo evidence
     // Uploaded strictly by faculty/HOD/admin during attendance sessions; readable by authenticated academic staff/students
     match /attendance_evidence/{evidenceId} {
@@ -88,6 +87,17 @@ service firebase.storage {
         && request.resource.size < 10 * 1024 * 1024
         && request.resource.contentType.matches('image/(jpeg|png)');
       allow delete: if isFacultyOrHod() || isAdmin();
+    }
+
+    // 5. Student Complaint & Helpdesk Evidence Photos (< 5 MB image)
+    match /complaint_evidence/{studentUid}/{fileName} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn()
+        && request.auth.uid == studentUid
+        && request.resource != null
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+      allow update, delete: if isAdmin();
     }
   }
 }

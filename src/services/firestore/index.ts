@@ -19,4 +19,6 @@ export * from './mentorNotes';
 export * from './accreditation';
 export * from './audits';
 export * from './outings';
+export * from './complaints';
+export * from './seed';
 export * from './seed';
