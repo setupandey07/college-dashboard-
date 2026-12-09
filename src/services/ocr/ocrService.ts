@@ -8,6 +8,13 @@ import { callOcrChunksApi, invalidateNoteChunkCache } from '../firestore/noteChu
 // Configure PDF.js worker using Vite's static asset URL import.
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
+export const ALLOWED_DOCUMENT_MIME_TYPES = [
+  'application/pdf',
+  'image/jpeg',
+  'image/png',
+] as const;
+export const MAX_DOCUMENT_SIZE_BYTES = 50 * 1024 * 1024;
+
 const DIGITAL_TEXT_MIN_CHARS = 40;
 const CHUNK_SIZE = 1100;
 const CHUNK_OVERLAP = 150;
@@ -21,6 +28,29 @@ export interface OcrProgress {
   currentPage: number;
   totalPages: number;
   message: string;
+}
+
+export interface ExtractedPageResult {
+  pageNumber: number;
+  text: string;
+  extractionMethod: 'pdf_text' | 'tesseract_ocr';
+}
+
+export interface DocumentExtractionSummary {
+  sourceType: 'image' | 'digital_pdf' | 'scanned_pdf' | 'mixed_pdf';
+  totalPages: number;
+  processedPages: number;
+  truncated: boolean;
+}
+
+export interface ExtractDocumentPagesOptions {
+  blob: Blob;
+  mimeType: string;
+  language?: string;
+  maxPages?: number;
+  signal?: AbortSignal;
+  onPageExtracted: (page: ExtractedPageResult) => Promise<void> | void;
+  onProgress?: (progress: OcrProgress) => void;
 }
 
 export interface RunNoteOcrOptions {
@@ -139,6 +169,160 @@ async function resolveFileBlob(note: MasterNote, file?: File | null): Promise<{ 
   throw new Error('Only private Supabase-stored PDF, JPG, and PNG documents support OCR.');
 }
 
+/**
+ * Reusable browser Web Worker extraction for JPG, PNG, Digital PDFs,
+ * Scanned PDFs, and Hybrid PDFs. Streams each page via `onPageExtracted`
+ * to keep memory bounded on large multi-page documents.
+ */
+export async function extractDocumentPages({
+  blob,
+  mimeType,
+  language = 'eng',
+  maxPages = MAX_PDF_PAGES,
+  signal,
+  onPageExtracted,
+  onProgress,
+}: ExtractDocumentPagesOptions): Promise<DocumentExtractionSummary> {
+  let tesseractWorker: TesseractWorker | null = null;
+  let pdfDoc: any = null;
+
+  const getTesseractWorker = async (): Promise<TesseractWorker> => {
+    if (!tesseractWorker) {
+      tesseractWorker = await createWorker(language);
+    }
+    return tesseractWorker;
+  };
+
+  try {
+    throwIfAborted(signal);
+
+    if (mimeType === 'image/jpeg' || mimeType === 'image/png') {
+      onProgress?.({
+        stage: 'extracting',
+        currentPage: 1,
+        totalPages: 1,
+        message: 'Running OCR on image...',
+      });
+
+      const worker = await getTesseractWorker();
+      throwIfAborted(signal);
+      const { data } = await worker.recognize(blob);
+      throwIfAborted(signal);
+
+      const text = (data?.text || '').trim();
+      await onPageExtracted({
+        pageNumber: 1,
+        text,
+        extractionMethod: 'tesseract_ocr',
+      });
+
+      return {
+        sourceType: 'image',
+        totalPages: 1,
+        processedPages: 1,
+        truncated: false,
+      };
+    }
+
+    if (mimeType === 'application/pdf') {
+      const arrayBuffer = await blob.arrayBuffer();
+      throwIfAborted(signal);
+
+      const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
+      pdfDoc = await loadingTask.promise;
+      const rawTotalPages = pdfDoc.numPages || 0;
+      const pagesToProcess = Math.min(rawTotalPages, maxPages);
+
+      let digitalPages = 0;
+      let scannedPages = 0;
+
+      for (let pageNum = 1; pageNum <= pagesToProcess; pageNum += 1) {
+        throwIfAborted(signal);
+        onProgress?.({
+          stage: 'extracting',
+          currentPage: pageNum,
+          totalPages: pagesToProcess,
+          message: `Processing page ${pageNum} of ${pagesToProcess}...`,
+        });
+
+        const page = await pdfDoc.getPage(pageNum);
+        try {
+          const textContent = await page.getTextContent();
+          const embeddedText = (textContent.items || [])
+            .map((item: any) => (typeof item?.str === 'string' ? item.str : ''))
+            .join(' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+
+          let pageText = embeddedText;
+          let method: 'pdf_text' | 'tesseract_ocr' = 'pdf_text';
+
+          if (embeddedText.replace(/\s+/g, '').length >= DIGITAL_TEXT_MIN_CHARS) {
+            digitalPages += 1;
+          } else {
+            scannedPages += 1;
+            method = 'tesseract_ocr';
+            onProgress?.({
+              stage: 'extracting',
+              currentPage: pageNum,
+              totalPages: pagesToProcess,
+              message: `Running OCR on scanned page ${pageNum} of ${pagesToProcess}...`,
+            });
+            const pageBlob = await renderPdfPageToBlob(page);
+            throwIfAborted(signal);
+            const worker = await getTesseractWorker();
+            throwIfAborted(signal);
+            const { data } = await worker.recognize(pageBlob);
+            pageText = (data?.text || '').replace(/\s+/g, ' ').trim();
+          }
+
+          await onPageExtracted({
+            pageNumber: pageNum,
+            text: pageText,
+            extractionMethod: method,
+          });
+        } finally {
+          if (typeof page.cleanup === 'function') {
+            page.cleanup();
+          }
+        }
+      }
+
+      const sourceType =
+        scannedPages > 0 && digitalPages > 0
+          ? 'mixed_pdf'
+          : scannedPages > 0
+            ? 'scanned_pdf'
+            : 'digital_pdf';
+
+      return {
+        sourceType,
+        totalPages: rawTotalPages,
+        processedPages: pagesToProcess,
+        truncated: rawTotalPages > pagesToProcess,
+      };
+    }
+
+    throw new Error(`Unsupported file type for extraction: ${mimeType || 'unknown'}`);
+  } finally {
+    const activeWorker = tesseractWorker as TesseractWorker | null;
+    if (activeWorker) {
+      try {
+        await activeWorker.terminate();
+      } catch {
+        // Ignore termination errors on teardown
+      }
+    }
+    if (pdfDoc && typeof pdfDoc.destroy === 'function') {
+      try {
+        await pdfDoc.destroy();
+      } catch {
+        // Ignore PDF destroy errors on teardown
+      }
+    }
+  }
+}
+
 export async function runNoteOcr({
   note,
   file,
@@ -151,16 +335,7 @@ export async function runNoteOcr({
       ? crypto.randomUUID()
       : `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
-  let tesseractWorker: TesseractWorker | null = null;
-  let pdfDoc: any = null;
   let runStarted = false;
-
-  const getTesseractWorker = async (): Promise<TesseractWorker> => {
-    if (!tesseractWorker) {
-      tesseractWorker = await createWorker(language);
-    }
-    return tesseractWorker;
-  };
 
   try {
     throwIfAborted(signal);
@@ -186,8 +361,7 @@ export async function runNoteOcr({
     let totalChunksWritten = 0;
     let snippet = '';
     let pendingChunks: PendingChunk[] = [];
-    let totalPages = 1;
-    let ocrSourceType: 'image' | 'digital_pdf' | 'scanned_pdf' | 'mixed_pdf' = 'digital_pdf';
+    let knownTotalPages = 1;
 
     const flushPendingChunks = async () => {
       if (pendingChunks.length === 0) return;
@@ -196,7 +370,7 @@ export async function runNoteOcr({
       onProgress?.({
         stage: 'saving',
         currentPage: batch[batch.length - 1]?.pageNumber || 1,
-        totalPages,
+        totalPages: knownTotalPages,
         message: `Saving extracted text (${totalChunksWritten + batch.length} chunks)...`,
       });
       await callOcrChunksApi({
@@ -208,113 +382,38 @@ export async function runNoteOcr({
       totalChunksWritten += batch.length;
     };
 
-    if (mimeType === 'image/jpeg' || mimeType === 'image/png') {
-      ocrSourceType = 'image';
-      totalPages = 1;
-      onProgress?.({
-        stage: 'extracting',
-        currentPage: 1,
-        totalPages: 1,
-        message: 'Running OCR on image...',
-      });
-
-      const worker = await getTesseractWorker();
-      throwIfAborted(signal);
-      const { data } = await worker.recognize(blob);
-      throwIfAborted(signal);
-
-      const text = (data?.text || '').trim();
-      snippet = text.replace(/\s+/g, ' ').slice(0, 900);
-      pendingChunks = splitTextIntoChunks(text, 1, 'tesseract_ocr', nextChunkIndex);
-      nextChunkIndex += pendingChunks.length;
-      await flushPendingChunks();
-    } else if (mimeType === 'application/pdf') {
-      const arrayBuffer = await blob.arrayBuffer();
-      throwIfAborted(signal);
-
-      const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
-      pdfDoc = await loadingTask.promise;
-      totalPages = Math.min(pdfDoc.numPages || 0, MAX_PDF_PAGES);
-
-      let digitalPages = 0;
-      let scannedPages = 0;
-
-      for (let pageNum = 1; pageNum <= totalPages; pageNum += 1) {
-        throwIfAborted(signal);
-        onProgress?.({
-          stage: 'extracting',
-          currentPage: pageNum,
-          totalPages,
-          message: `Processing page ${pageNum} of ${totalPages}...`,
-        });
-
-        const page = await pdfDoc.getPage(pageNum);
-        try {
-          const textContent = await page.getTextContent();
-          const embeddedText = (textContent.items || [])
-            .map((item: any) => (typeof item?.str === 'string' ? item.str : ''))
-            .join(' ')
-            .replace(/\s+/g, ' ')
-            .trim();
-
-          let pageText = embeddedText;
-          let method: 'pdf_text' | 'tesseract_ocr' = 'pdf_text';
-
-          if (embeddedText.replace(/\s+/g, '').length >= DIGITAL_TEXT_MIN_CHARS) {
-            digitalPages += 1;
-          } else {
-            scannedPages += 1;
-            method = 'tesseract_ocr';
-            onProgress?.({
-              stage: 'extracting',
-              currentPage: pageNum,
-              totalPages,
-              message: `Running OCR on scanned page ${pageNum} of ${totalPages}...`,
-            });
-            const pageBlob = await renderPdfPageToBlob(page);
-            throwIfAborted(signal);
-            const worker = await getTesseractWorker();
-            throwIfAborted(signal);
-            const { data } = await worker.recognize(pageBlob);
-            pageText = (data?.text || '').replace(/\s+/g, ' ').trim();
-          }
-
-          if (pageText && snippet.length < 900) {
-            snippet = `${snippet}${snippet ? ' ' : ''}${pageText}`.slice(0, 900);
-          }
-
-          const pageChunks = splitTextIntoChunks(pageText, pageNum, method, nextChunkIndex);
-          nextChunkIndex += pageChunks.length;
-          pendingChunks.push(...pageChunks);
-
-          if (pendingChunks.length >= FLUSH_BATCH_THRESHOLD) {
-            await flushPendingChunks();
-          }
-        } finally {
-          if (typeof page.cleanup === 'function') {
-            page.cleanup();
-          }
+    const summary = await extractDocumentPages({
+      blob,
+      mimeType,
+      language,
+      signal,
+      onProgress: (prog) => {
+        if (prog.totalPages > 0) knownTotalPages = prog.totalPages;
+        onProgress?.(prog);
+      },
+      onPageExtracted: async ({ pageNumber, text, extractionMethod }) => {
+        const normalized = text.replace(/\s+/g, ' ').trim();
+        if (normalized && snippet.length < 900) {
+          snippet = `${snippet}${snippet ? ' ' : ''}${normalized}`.slice(0, 900);
         }
-      }
 
-      await flushPendingChunks();
+        const pageChunks = splitTextIntoChunks(normalized, pageNumber, extractionMethod, nextChunkIndex);
+        nextChunkIndex += pageChunks.length;
+        pendingChunks.push(...pageChunks);
 
-      if (scannedPages > 0 && digitalPages > 0) {
-        ocrSourceType = 'mixed_pdf';
-      } else if (scannedPages > 0) {
-        ocrSourceType = 'scanned_pdf';
-      } else {
-        ocrSourceType = 'digital_pdf';
-      }
-    } else {
-      throw new Error(`Unsupported file type for OCR: ${mimeType || 'unknown'}`);
-    }
+        if (pendingChunks.length >= FLUSH_BATCH_THRESHOLD) {
+          await flushPendingChunks();
+        }
+      },
+    });
+
+    await flushPendingChunks();
 
     throwIfAborted(signal);
     onProgress?.({
       stage: 'committing',
-      currentPage: totalPages,
-      totalPages,
+      currentPage: summary.processedPages,
+      totalPages: summary.processedPages,
       message: 'Finalizing searchable index...',
     });
 
@@ -322,9 +421,9 @@ export async function runNoteOcr({
       action: 'commit',
       noteId: note.id,
       ocrRunId,
-      ocrSourceType,
+      ocrSourceType: summary.sourceType,
       ocrLanguage: language,
-      ocrPageCount: totalPages,
+      ocrPageCount: summary.processedPages,
       ocrChunkCount: totalChunksWritten,
       ocrSnippet: snippet,
     });
@@ -345,21 +444,5 @@ export async function runNoteOcr({
       }
     }
     throw err;
-  } finally {
-    const activeWorker = tesseractWorker as TesseractWorker | null;
-    if (activeWorker) {
-      try {
-        await activeWorker.terminate();
-      } catch {
-        // Ignore termination errors on teardown
-      }
-    }
-    if (pdfDoc && typeof pdfDoc.destroy === 'function') {
-      try {
-        await pdfDoc.destroy();
-      } catch {
-        // Ignore PDF destroy errors on teardown
-      }
-    }
   }
 }

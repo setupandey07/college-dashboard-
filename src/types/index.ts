@@ -143,6 +143,8 @@ export interface SyllabusTopic {
   id: string;
   title: string;
   description?: string;
+  subtopics?: string[];
+  sourcePage?: number;
   hours: number;
   completed: boolean;
   completionDate?: string;
@@ -153,6 +155,7 @@ export interface SyllabusUnit {
   unitNumber: number;
   title: string;
   description?: string;
+  sourcePage?: number;
   plannedHours: number;
   completedHours: number;
   isCompleted: boolean;

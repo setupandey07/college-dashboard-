@@ -36,6 +36,14 @@ import { ClassroomsModule } from './components/modules/ClassroomsModule';
 import { MentorInsightModule } from './components/modules/MentorInsightModule';
 import { UrgentNoticeModal } from './components/common/UrgentNoticeModal';
 
+const DevFacultyGeminiTestPage = import.meta.env.DEV
+  ? React.lazy(() =>
+      import('./components/dev/FacultyGeminiTestPage').then((m) => ({
+        default: m.FacultyGeminiTestPage,
+      }))
+    )
+  : null;
+
 const AppContent: React.FC = () => {
   const { authState, currentRole, actualRole, currentUser } = useAuth();
   const [currentTab, setCurrentTab] = useState<NavTab>('dashboard');
@@ -130,6 +138,27 @@ const AppContent: React.FC = () => {
 
   if (currentUser && actualRole !== 'admin' && (currentUser.isProfileComplete === false || needsSubjectOnboarding)) {
     return <CompleteProfilePage />;
+  }
+
+  // Dev-only isolated Gemini Document Intelligence test utility (/dev/ai-test)
+  if (
+    import.meta.env.DEV &&
+    DevFacultyGeminiTestPage &&
+    typeof window !== 'undefined' &&
+    window.location.pathname === '/dev/ai-test'
+  ) {
+    return (
+      <React.Suspense
+        fallback={
+          <VerifyingScreen
+            message="Loading Dev AI Test Utility..."
+            subMessage="Initializing isolated syllabus intelligence test view..."
+          />
+        }
+      >
+        <DevFacultyGeminiTestPage />
+      </React.Suspense>
+    );
   }
 
   // 3. Authorized View: Render role-specific dashboard when tab is 'dashboard'
