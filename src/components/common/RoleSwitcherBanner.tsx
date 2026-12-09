@@ -12,6 +12,7 @@ export const RoleSwitcherBanner: React.FC = () => {
 
   const roles: { role: UserRole; label: string; icon: string }[] = [
     { role: 'admin', label: 'Admin (Dean)', icon: '🏛️' },
+    { role: 'associate_dean', label: 'Associate Dean (SW)', icon: '🎭' },
     { role: 'hod', label: 'HOD (CSE)', icon: '🎓' },
     { role: 'faculty', label: 'Faculty', icon: '📚' },
     { role: 'lab_assistant', label: 'Lab Assistant', icon: '🔬' },

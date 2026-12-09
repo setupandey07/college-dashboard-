@@ -59,6 +59,10 @@ service cloud.firestore {
       );
     }
 
+    function isAssociateDean() {
+      return isSignedIn() && getUserRole() == 'associate_dean';
+    }
+
     function getUserDeptCode() {
       return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
         ? (
@@ -563,6 +567,43 @@ service cloud.firestore {
           && resource.data.departmentCode == getUserDeptCode()
         );
       allow create, update, delete: if false;
+    }
+
+    // 22. Associate Dean & Student Welfare Proposals (Club Events, Budget & Venue Booking)
+    match /welfareProposals/{proposalId} {
+      allow read: if isSignedIn() && (
+        isAssociateDean() ||
+        getUserRole() == 'hod' ||
+        isAdmin() ||
+        (resource != null && (
+          existing().submittedByUid == request.auth.uid ||
+          existing().status in ['approved', 'under_review']
+        ))
+      );
+
+      allow create: if isSignedIn() &&
+        getUserRole() == 'student' &&
+        incoming().submittedByUid == request.auth.uid &&
+        incoming().status == 'submitted' &&
+        incoming().requestedBudgetInr is number &&
+        incoming().requestedBudgetInr >= 0 &&
+        incoming().expectedParticipants is number &&
+        incoming().expectedParticipants >= 1 &&
+        !incoming().keys().hasAny([
+          'approvedBudgetInr',
+          'reviewedByUid',
+          'reviewedByName',
+          'reviewerRole',
+          'reviewRemarks',
+          'reviewedAt'
+        ]);
+
+      allow update: if (isAssociateDean() || isAdmin()) &&
+        resource != null &&
+        incoming().submittedByUid == existing().submittedByUid &&
+        incoming().status in ['submitted', 'under_review', 'approved', 'revision_requested', 'rejected'];
+
+      allow delete: if isAdmin();
     }
   }
 }

@@ -36,6 +36,8 @@ import { FloatingStudyCompanion } from './components/companion/FloatingStudyComp
 import { ClassroomsModule } from './components/modules/ClassroomsModule';
 import { MentorInsightModule } from './components/modules/MentorInsightModule';
 import { AllocatedCoursesModule } from './components/modules/AllocatedCoursesModule';
+import { WelfareProposalModule } from './components/modules/WelfareProposalModule';
+import { WelfareApprovalPanel } from './components/modules/WelfareApprovalPanel';
 import { UrgentNoticeModal } from './components/common/UrgentNoticeModal';
 
 const AppContent: React.FC = () => {
@@ -68,7 +70,10 @@ const AppContent: React.FC = () => {
         '/student': 'student',
         '/faculty': 'faculty',
         '/hod': 'hod',
-        '/lab': 'lab_assistant'
+        '/lab': 'lab_assistant',
+        '/associate_dean': 'associate_dean',
+        '/welfare': 'associate_dean',
+        '/dean': 'associate_dean'
       };
 
       for (const [prefix, role] of Object.entries(rolePrefixes)) {
@@ -94,11 +99,12 @@ const AppContent: React.FC = () => {
   // Tab permissions validation when role changes (e.g. Admin visiting Student view)
   useEffect(() => {
     const roleAllowedTabs: Record<UserRole, NavTab[]> = {
-      admin: ['dashboard', 'classrooms', 'notes', 'syllabus', 'workload', 'departments', 'users', 'queries', 'innovation', 'mentor_insight', 'reports', 'announcements', 'lab_ops', 'profile'],
-      hod: ['dashboard', 'classrooms', 'notes', 'syllabus', 'workload', 'departments', 'users', 'queries', 'innovation', 'mentor_insight', 'reports', 'announcements', 'lab_ops', 'profile'],
+      admin: ['dashboard', 'welfare-approvals', 'classrooms', 'notes', 'syllabus', 'workload', 'departments', 'users', 'queries', 'innovation', 'mentor_insight', 'reports', 'announcements', 'lab_ops', 'profile'],
+      associate_dean: ['welfare-approvals', 'announcements', 'profile'],
+      hod: ['dashboard', 'welfare-approvals', 'classrooms', 'notes', 'syllabus', 'workload', 'departments', 'users', 'queries', 'innovation', 'mentor_insight', 'reports', 'announcements', 'lab_ops', 'profile'],
       faculty: ['dashboard', 'allocated_courses', 'classrooms', 'attendance', 'marks', 'notes', 'syllabus', 'workload', 'queries', 'innovation', 'mentor_insight', 'announcements', 'lab_ops', 'profile'],
       lab_assistant: ['dashboard', 'allocated_courses', 'classrooms', 'attendance', 'notes', 'syllabus', 'lab_ops', 'queries', 'innovation', 'mentor_insight', 'announcements', 'profile'],
-      student: ['dashboard', 'classrooms', 'attendance', 'marks', 'notes', 'syllabus', 'queries', 'innovation', 'mentor_insight', 'announcements', 'profile']
+      student: ['dashboard', 'classrooms', 'attendance', 'marks', 'notes', 'syllabus', 'student-welfare', 'queries', 'innovation', 'mentor_insight', 'announcements', 'profile']
     };
 
     const allowed = roleAllowedTabs[currentRole] || [];
@@ -106,7 +112,7 @@ const AppContent: React.FC = () => {
       if ((currentRole === 'admin' || currentRole === 'hod') && (currentTab === 'attendance' || currentTab === 'marks')) {
         setCurrentTab('reports');
       } else {
-        setCurrentTab('dashboard');
+        setCurrentTab(currentRole === 'associate_dean' ? 'welfare-approvals' : 'dashboard');
       }
     }
   }, [currentRole, currentTab]);
@@ -153,6 +159,8 @@ const AppContent: React.FC = () => {
     switch (currentRole) {
       case 'admin':
         return <AdminDashboard onNavigate={setCurrentTab} />;
+      case 'associate_dean':
+        return <WelfareApprovalPanel />;
       case 'hod':
         return <HodDashboard onNavigate={setCurrentTab} />;
       case 'faculty':
@@ -248,6 +256,23 @@ const AppContent: React.FC = () => {
         return <LabOperationsModule />;
       case 'mentor_insight':
         return <MentorInsightModule />;
+      case 'student-welfare':
+        return <WelfareProposalModule />;
+      case 'welfare-approvals':
+        if (currentRole !== 'associate_dean' && currentRole !== 'hod' && actualRole !== 'admin') {
+          return (
+            <div className="bg-white p-8 rounded-2xl border border-red-200 text-center space-y-3 m-6 shadow-xs">
+              <div className="w-12 h-12 rounded-full bg-red-50 text-red-600 flex items-center justify-center mx-auto">
+                <ShieldAlert className="w-6 h-6" />
+              </div>
+              <h2 className="text-base font-bold text-slate-900">Access Restricted</h2>
+              <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
+                Student Welfare event approvals, budget sanctions, and campus venue scheduling are reserved for the Associate Dean (Student Welfare), HODs, and Administrators.
+              </p>
+            </div>
+          );
+        }
+        return <WelfareApprovalPanel />;
       case 'profile':
         return <ProfileModule />;
       default:

@@ -480,7 +480,7 @@ export const UsersModule: React.FC = () => {
 
         <div className="flex flex-wrap items-center gap-1 text-xs">
           <span className="text-[#527568] font-bold mr-1">Role:</span>
-          {['all', 'admin', 'hod', 'faculty', 'lab_assistant', 'student'].map(r => (
+          {['all', 'admin', 'associate_dean', 'hod', 'faculty', 'lab_assistant', 'student'].map(r => (
             <button
               key={r}
               onClick={() => setRoleFilter(r)}
@@ -709,6 +709,7 @@ export const UsersModule: React.FC = () => {
                     <option value="lab_assistant">Lab Assistant</option>
                     {currentRole !== 'hod' && (
                       <>
+                        <option value="associate_dean">Associate Dean (SW)</option>
                         <option value="hod">Head of Department (HOD)</option>
                         <option value="admin">Administrator</option>
                       </>

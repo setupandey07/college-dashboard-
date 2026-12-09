@@ -403,6 +403,7 @@ export const LoginPage: React.FC = () => {
                         <option value="student">Student (B.Tech)</option>
                         <option value="faculty">Faculty Member</option>
                         <option value="lab_assistant">Technical Lab Assistant</option>
+                        <option value="associate_dean">Associate Dean (SW)</option>
                         <option value="hod">Head of Department (HOD)</option>
                       </select>
                     </div>

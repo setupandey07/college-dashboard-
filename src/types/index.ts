@@ -1,4 +1,4 @@
-export type UserRole = 'admin' | 'hod' | 'faculty' | 'lab_assistant' | 'student';
+export type UserRole = 'admin' | 'associate_dean' | 'hod' | 'faculty' | 'lab_assistant' | 'student';
 
 export interface UserProfile {
   id: string;
@@ -652,5 +652,58 @@ export interface InternalAudit {
   updatedAt?: any;
   createdBy: string;
   createdByName: string;
+}
+
+// Associate Dean & Student Welfare (Club Events, Budget Proposals & Venue Booking)
+export type WelfareEventCategory =
+  | 'technical_fest'
+  | 'cultural_event'
+  | 'workshop_seminar'
+  | 'sports_meet'
+  | 'social_outreach'
+  | 'club_activity';
+
+export type CampusVenue =
+  | 'main_auditorium'
+  | 'seminar_hall_a'
+  | 'seminar_hall_b'
+  | 'open_air_theatre'
+  | 'sports_complex'
+  | 'central_lawn';
+
+export type ProposalStatus =
+  | 'submitted'
+  | 'under_review'
+  | 'approved'
+  | 'revision_requested'
+  | 'rejected';
+
+export interface WelfareEventProposal {
+  id: string;
+  proposalCode: string; // e.g. WEL-2026-4812
+  submittedByUid: string;
+  submittedByName: string;
+  usn: string;
+  departmentCode: string;
+  clubOrCouncilName: string;
+  contactPhone: string;
+  eventTitle: string;
+  category: WelfareEventCategory;
+  description: string;
+  expectedParticipants: number;
+  venue: CampusVenue;
+  eventDate: string; // YYYY-MM-DD
+  startTime: string; // HH:mm
+  endTime: string; // HH:mm
+  requestedBudgetInr: number;
+  approvedBudgetInr?: number;
+  status: ProposalStatus;
+  reviewedByUid?: string;
+  reviewedByName?: string;
+  reviewerRole?: UserRole;
+  reviewRemarks?: string;
+  reviewedAt?: string;
+  createdAt: string;
+  updatedAt?: any;
 }
 
