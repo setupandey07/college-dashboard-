@@ -63,6 +63,10 @@ service cloud.firestore {
       return isSignedIn() && getUserRole() == 'caretaker';
     }
 
+    function isFaculty() {
+      return isSignedIn() && getUserRole() == 'faculty';
+    }
+
     function isHod() {
       return isSignedIn() && getUserRole() == 'hod';
     }
@@ -70,7 +74,6 @@ service cloud.firestore {
     function isSecurityGuard() {
       return isSignedIn() && getUserRole() == 'security_guard';
     }
-
     function getUserDeptCode() {
       return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
         ? (
@@ -738,6 +741,55 @@ service cloud.firestore {
           isStudentComplaintRatingUpdate() ||
           isStudentComplaintReopenUpdate()
         )
+      );
+      allow delete: if isAdmin();
+    }
+
+    // 25. Student Medical & On-Duty (OD) Leave Requests
+    match /studentLeaveRequests/{leaveId} {
+      allow read: if isSignedIn() && (
+        (resource != null && resource.data.studentUid == request.auth.uid) ||
+        isFaculty() ||
+        isHod() ||
+        isAdmin()
+      );
+      allow create: if isSignedIn()
+        && getUserRole() == 'student'
+        && incoming().studentUid == request.auth.uid
+        && incoming().status == 'submitted'
+        && incoming().totalDays is int
+        && incoming().totalDays >= 1
+        && incoming().documentUrl is string
+        && incoming().documentUrl.matches('[\\s\\S]*\\S[\\s\\S]*')
+        && !incoming().keys().hasAny([
+          'facultyReviewerUid',
+          'facultyReviewerName',
+          'facultyRemarks',
+          'approvedByUid',
+          'approvedByName',
+          'approverRole',
+          'finalRemarks',
+          'reviewedAt',
+          'attendanceSynced'
+        ]);
+      allow update: if (
+        (isHod() || isAdmin())
+        && incoming().status in ['faculty_recommended', 'approved', 'rejected']
+      ) || (
+        isFaculty()
+        && incoming().status in ['faculty_recommended', 'rejected']
+        && !incoming().diff(existing()).affectedKeys().hasAny([
+          'studentUid',
+          'studentName',
+          'usn',
+          'departmentCode',
+          'documentUrl',
+          'approvedByUid',
+          'approvedByName',
+          'approverRole',
+          'finalRemarks',
+          'attendanceSynced'
+        ])
       );
       allow delete: if isAdmin();
     }

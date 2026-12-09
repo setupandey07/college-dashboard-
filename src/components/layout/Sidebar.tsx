@@ -23,7 +23,8 @@ import {
   ClipboardCheck,
   QrCode,
   LifeBuoy,
-  ClipboardList
+  ClipboardList,
+  FileCheck2
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useAcademicData } from '../../context/AcademicDataContext';
@@ -50,6 +51,8 @@ export type NavTab =
   | 'gate-scanner'
   | 'complaints'
   | 'complaint-desk'
+  | 'medical-od-leave'
+  | 'leave-approvals'
   | 'reports'
   | 'announcements'
   | 'lab_ops'
@@ -224,10 +227,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
       section: 'GOVERNANCE & SUPPORT'
     },
     {
+      id: 'medical-od-leave',
+      label: 'Medical & OD Leave',
+      icon: FileCheck2,
+      roles: ['student'],
+      section: 'GOVERNANCE & SUPPORT'
+    },
+    {
       id: 'complaint-desk',
       label: 'Complaint Desk',
       icon: ClipboardList,
       roles: ['admin', 'hod'],
+      section: 'GOVERNANCE & SUPPORT'
+    },
+    {
+      id: 'leave-approvals',
+      label: 'Leave & OD Approvals',
+      icon: ClipboardCheck,
+      roles: ['faculty', 'hod', 'admin'],
       section: 'GOVERNANCE & SUPPORT'
     },
     {

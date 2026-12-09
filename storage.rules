@@ -99,5 +99,19 @@ service firebase.storage {
         && request.resource.contentType.matches('image/.*');
       allow update, delete: if isAdmin();
     }
+
+    // 5. Medical Certificates & On-Duty Leave Authorization Letters (< 5 MB image or PDF)
+    match /leave_documents/{studentUid}/{fileName} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn()
+        && request.auth.uid == studentUid
+        && request.resource != null
+        && request.resource.size < 5 * 1024 * 1024
+        && (
+          request.resource.contentType.matches('image/.*') ||
+          request.resource.contentType == 'application/pdf'
+        );
+      allow update, delete: if isAdmin();
+    }
   }
 }

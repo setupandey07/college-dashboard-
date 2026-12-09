@@ -657,7 +657,6 @@ export interface InternalAudit {
   createdByName: string;
 }
 
-<<<<<<< HEAD
 export type OutingStatus = 'pending' | 'approved' | 'rejected';
 
 export type GateMovementStatus = 'not_departed' | 'checked_out' | 'checked_in';
@@ -757,6 +756,53 @@ export interface CampusComplaint {
   studentFeedback?: string;
   reopenCount?: number;
   reopenReason?: string;
+  createdAt: string;
+  updatedAt?: any;
+}
+
+export type LeaveCategory =
+  | 'medical'
+  | 'on_duty_hackathon'
+  | 'on_duty_sports'
+  | 'on_duty_conference'
+  | 'on_duty_nss_ncc'
+  | 'other_official';
+
+export type LeaveRequestStatus =
+  | 'submitted'
+  | 'faculty_recommended'
+  | 'approved'
+  | 'rejected';
+
+export interface StudentLeaveRequest {
+  id: string;
+  leaveCode: string;
+  studentUid: string;
+  studentName: string;
+  usn: string;
+  departmentCode: string;
+  semester: number;
+  section: string;
+  studentPhone: string;
+  category: LeaveCategory;
+  title: string;
+  reason: string;
+  issuerOrOrganizer: string;
+  fromDate: string;
+  toDate: string;
+  totalDays: number;
+  affectedCourseCodes: string[];
+  documentUrl: string;
+  status: LeaveRequestStatus;
+  facultyReviewerUid?: string;
+  facultyReviewerName?: string;
+  facultyRemarks?: string;
+  approvedByUid?: string;
+  approvedByName?: string;
+  approverRole?: string;
+  finalRemarks?: string;
+  reviewedAt?: string;
+  attendanceSynced?: boolean;
   createdAt: string;
   updatedAt?: any;
 }

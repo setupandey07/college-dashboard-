@@ -153,6 +153,10 @@ export const Header: React.FC<HeaderProps> = ({
         return 'Student Complaints & Campus Problem Helpdesk';
       case 'complaint-desk':
         return 'Campus Complaint Resolution Desk';
+      case 'medical-od-leave':
+        return 'Medical & On-Duty (OD) Leave Management';
+      case 'leave-approvals':
+        return 'Medical & On-Duty Leave Approvals';
       case 'innovation':
         return 'Innovation Cell, R&D & Incubation Hub';
       case 'announcements':

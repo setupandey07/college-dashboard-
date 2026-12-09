@@ -20,5 +20,5 @@ export * from './accreditation';
 export * from './audits';
 export * from './outings';
 export * from './complaints';
-export * from './seed';
+export * from './leaves';
 export * from './seed';
