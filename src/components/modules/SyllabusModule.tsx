@@ -438,6 +438,8 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({
   }, [activeSubject, currentUser, currentRole, subjects]);
 
   const canEditCoverage = canEditSyllabus;
+  const canExtractSyllabus =
+    canEditCoverage && (currentRole === 'faculty' || currentRole === 'hod' || currentRole === 'admin');
 
   // Strict role permissions for uploading/managing study notes:
   // - Students: Strictly read-only
@@ -1460,14 +1462,16 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({
 
                   {canEditCoverage && (
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setIsSmartUploadOpen(true)}
-                        className="px-3.5 py-1.5 rounded bg-[#1B8B67] hover:bg-[#167557] text-white font-semibold text-xs flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer active:scale-95"
-                      >
-                        <UploadCloud className="w-3.5 h-3.5" />
-                        Upload Syllabus Image
-                      </button>
+                      {canExtractSyllabus && (
+                        <button
+                          type="button"
+                          onClick={() => setIsSmartUploadOpen(true)}
+                          className="px-3.5 py-1.5 rounded bg-[#1B8B67] hover:bg-[#167557] text-white font-semibold text-xs flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer active:scale-95"
+                        >
+                          <UploadCloud className="w-3.5 h-3.5" />
+                          Upload Syllabus Image
+                        </button>
+                      )}
                       <button
                         onClick={() => openUnitModal()}
                         className="px-3.5 py-1.5 rounded bg-[#0F172A] hover:bg-slate-800 text-white font-semibold text-xs flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer active:scale-95"
@@ -1489,14 +1493,16 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({
                     </p>
                     {canEditCoverage && (
                       <div className="flex flex-wrap items-center justify-center gap-2.5">
-                        <button
-                          type="button"
-                          onClick={() => setIsSmartUploadOpen(true)}
-                          className="px-4 py-2 rounded bg-[#1B8B67] hover:bg-[#167557] text-white font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
-                        >
-                          <UploadCloud className="w-3.5 h-3.5" />
-                          Upload Syllabus Image
-                        </button>
+                        {canExtractSyllabus && (
+                          <button
+                            type="button"
+                            onClick={() => setIsSmartUploadOpen(true)}
+                            className="px-4 py-2 rounded bg-[#1B8B67] hover:bg-[#167557] text-white font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                          >
+                            <UploadCloud className="w-3.5 h-3.5" />
+                            Upload Syllabus Image
+                          </button>
+                        )}
                         <button
                           onClick={() => openUnitModal()}
                           className="px-3.5 py-2 rounded bg-[#0F172A] hover:bg-slate-800 text-white font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"

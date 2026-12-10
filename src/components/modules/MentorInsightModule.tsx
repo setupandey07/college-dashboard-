@@ -55,7 +55,12 @@ import {
 } from '../../types';
 import { resolveUserScope } from '../../services/ai/academicScope';
 import { queryAcademicIntelligence } from '../../services/ai/aiIntelligenceService';
-import { AiIntelligenceResponse } from '../../services/ai/types';
+import { AiIntelligenceResponse, AiResponseSource } from '../../services/ai/types';
+import {
+  AiSourceBadge,
+  ChatMarkdownRenderer,
+  CopyReplyButton
+} from '../companion/ChatMarkdownRenderer';
 import { StudentMentorshipOnboardingModal } from './StudentMentorshipOnboardingModal';
 
 interface ChatMessage {
@@ -65,6 +70,7 @@ interface ChatMessage {
   timestamp: string;
   suggestedFollowUps?: string[];
   calculatedMetrics?: Record<string, any>;
+  responseSource?: AiResponseSource;
 }
 
 export const MentorInsightModule: React.FC = () => {
@@ -164,10 +170,13 @@ export const MentorInsightModule: React.FC = () => {
     setIsSending(true);
 
     try {
-      const historyPayload = chatMessages.slice(-6).map(m => ({
-        sender: (m.sender === 'assistant' ? 'ai' : 'user') as 'ai' | 'user',
-        text: m.text
-      }));
+      const historyPayload = chatMessages
+        .filter((m) => !m.id.startsWith('msg-init-') && !m.id.startsWith('msg-refresh-'))
+        .slice(-8)
+        .map((m) => ({
+          role: m.sender === 'user' ? ('user' as const) : ('model' as const),
+          text: m.text
+        }));
 
       const response: AiIntelligenceResponse = await queryAcademicIntelligence(
         query,
@@ -181,7 +190,8 @@ export const MentorInsightModule: React.FC = () => {
         text: response.text,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         suggestedFollowUps: response.suggestedFollowUps,
-        calculatedMetrics: response.calculatedMetrics
+        calculatedMetrics: response.calculatedMetrics,
+        responseSource: response.responseSource
       };
 
       setChatMessages(prev => [...prev, aiMessage]);
@@ -191,7 +201,8 @@ export const MentorInsightModule: React.FC = () => {
         id: `err-${Date.now()}`,
         sender: 'assistant',
         text: `I encountered an issue retrieving your authorized academic data. Please check your network and try again.`,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        responseSource: 'offline_fallback'
       };
       setChatMessages(prev => [...prev, errorMessage]);
     } finally {
@@ -398,16 +409,29 @@ export const MentorInsightModule: React.FC = () => {
                       : 'bg-white text-slate-800 border border-slate-200/80 rounded-bl-xs'
                   }`}
                 >
-                  <div className="whitespace-pre-wrap font-sans break-words markdown-content">
-                    {formatMarkdownText(msg.text)}
-                  </div>
-                  <span
-                    className={`block text-[10px] mt-1 text-right ${
-                      msg.sender === 'user' ? 'text-emerald-100' : 'text-slate-400'
-                    }`}
-                  >
-                    {msg.timestamp}
-                  </span>
+                  {msg.sender === 'assistant' ? (
+                    <div className="space-y-2">
+                      <ChatMarkdownRenderer content={msg.text} />
+                      <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          {!msg.id.startsWith('msg-init-') && !msg.id.startsWith('msg-refresh-') && (
+                            <AiSourceBadge source={msg.responseSource} />
+                          )}
+                          {!msg.id.startsWith('msg-init-') && !msg.id.startsWith('msg-refresh-') && (
+                            <CopyReplyButton text={msg.text} />
+                          )}
+                        </div>
+                        <span className="text-[10px] text-slate-400">{msg.timestamp}</span>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <p className="whitespace-pre-wrap">{msg.text}</p>
+                      <span className="block text-[10px] mt-1 text-right text-emerald-100">
+                        {msg.timestamp}
+                      </span>
+                    </>
+                  )}
                 </div>
 
                 {/* Follow-up suggestions */}
@@ -2939,52 +2963,4 @@ I analyze department-level attendance trends, faculty mentorship quotas, and stu
 Monitoring faculty mentorship coverage, department allocations, and at-risk students across all academic branches.
 
 **How can I assist your institutional oversight today?**`;
-}
-
-function formatMarkdownText(text: string): React.ReactNode {
-  const lines = text.split('\n');
-  return lines.map((line, index) => {
-    if (line.startsWith('### ')) {
-      return (
-        <h4 key={index} className="font-bold text-slate-900 mt-2 mb-1 text-xs">
-          {line.replace('### ', '')}
-        </h4>
-      );
-    }
-    if (line.startsWith('## ')) {
-      return (
-        <h3 key={index} className="font-bold text-slate-900 mt-2.5 mb-1 text-sm">
-          {line.replace('## ', '')}
-        </h3>
-      );
-    }
-    if (line.startsWith('- ') || line.startsWith('* ')) {
-      const content = line.substring(2);
-      return (
-        <div key={index} className="flex items-start gap-1.5 my-0.5 pl-1">
-          <span className="text-emerald-600 font-bold">•</span>
-          <span>{renderFormattedInline(content)}</span>
-        </div>
-      );
-    }
-    return (
-      <p key={index} className="my-0.5">
-        {renderFormattedInline(line)}
-      </p>
-    );
-  });
-}
-
-function renderFormattedInline(str: string): React.ReactNode {
-  const parts = str.split(/(\*\*[^*]+\*\*)/g);
-  return parts.map((part, i) => {
-    if (part.startsWith('**') && part.endsWith('**')) {
-      return (
-        <strong key={i} className="font-bold text-slate-900">
-          {part.slice(2, -2)}
-        </strong>
-      );
-    }
-    return part;
-  });
 }

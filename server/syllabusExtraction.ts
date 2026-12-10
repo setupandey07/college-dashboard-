@@ -1,4 +1,7 @@
 import { GoogleGenAI, Type } from '@google/genai';
+import { AiTimeoutError, withTimeout } from './aiTimeout.ts';
+
+export const SYLLABUS_GEMINI_TIMEOUT_MS = 45_000;
 
 export interface ExtractedTopicItem {
   title: string;
@@ -326,66 +329,70 @@ Extract the syllabus into clean, well-structured JSON:
 
   try {
     const ai = new GoogleGenAI({ apiKey: resolvedApiKey });
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            { text: prompt },
-            {
-              inlineData: {
-                mimeType: validation.canonicalMimeType,
-                data: validation.cleanBase64
+    const response = await withTimeout(
+      ai.models.generateContent({
+        model: 'gemini-2.5-flash',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { text: prompt },
+              {
+                inlineData: {
+                  mimeType: validation.canonicalMimeType,
+                  data: validation.cleanBase64
+                }
               }
-            }
-          ]
-        }
-      ],
-      config: {
-        temperature: 0.1,
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            isReadableSyllabus: { type: Type.BOOLEAN },
-            unreadableReason: { type: Type.STRING },
-            extractedSubjectName: { type: Type.STRING },
-            additionalInfo: { type: Type.STRING },
-            units: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  unitNumber: { type: Type.INTEGER },
-                  title: { type: Type.STRING },
-                  description: { type: Type.STRING },
-                  topics: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        title: { type: Type.STRING },
-                        subunit: { type: Type.STRING },
-                        subtopics: {
-                          type: Type.ARRAY,
-                          items: { type: Type.STRING }
+            ]
+          }
+        ],
+        config: {
+          temperature: 0.1,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              isReadableSyllabus: { type: Type.BOOLEAN },
+              unreadableReason: { type: Type.STRING },
+              extractedSubjectName: { type: Type.STRING },
+              additionalInfo: { type: Type.STRING },
+              units: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    unitNumber: { type: Type.INTEGER },
+                    title: { type: Type.STRING },
+                    description: { type: Type.STRING },
+                    topics: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          title: { type: Type.STRING },
+                          subunit: { type: Type.STRING },
+                          subtopics: {
+                            type: Type.ARRAY,
+                            items: { type: Type.STRING }
+                          },
+                          description: { type: Type.STRING },
+                          hours: { type: Type.INTEGER }
                         },
-                        description: { type: Type.STRING },
-                        hours: { type: Type.INTEGER }
-                      },
-                      required: ['title', 'hours']
+                        required: ['title', 'hours']
+                      }
                     }
-                  }
-                },
-                required: ['unitNumber', 'title', 'topics']
+                  },
+                  required: ['unitNumber', 'title', 'topics']
+                }
               }
-            }
-          },
-          required: ['isReadableSyllabus', 'units']
+            },
+            required: ['isReadableSyllabus', 'units']
+          }
         }
-      }
-    });
+      }),
+      SYLLABUS_GEMINI_TIMEOUT_MS,
+      'Syllabus Extraction'
+    );
 
     const text = response.text || '';
     let parsed: any;
@@ -420,6 +427,16 @@ Extract the syllabus into clean, well-structured JSON:
       }
     };
   } catch (err: any) {
+    if (err instanceof AiTimeoutError) {
+      return {
+        statusCode: 504,
+        body: {
+          ok: false,
+          code: 'AI_TIMEOUT',
+          error: 'Syllabus extraction timed out. Please try again with a smaller or clearer image.'
+        }
+      };
+    }
     console.error('[SyllabusExtraction] Gemini Vision processing failed.');
     return {
       statusCode: 502,

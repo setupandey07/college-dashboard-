@@ -5,12 +5,37 @@ import { fileURLToPath } from 'node:url';
 import { App, applicationDefault, cert, getApps, initializeApp, ServiceAccount } from 'firebase-admin/app';
 import { DecodedIdToken, getAuth } from 'firebase-admin/auth';
 import { Firestore, getFirestore } from 'firebase-admin/firestore';
+import { AiTimeoutError, withTimeout } from './aiTimeout.ts';
 import { extractSyllabusFromImage } from './syllabusExtraction.ts';
+
+export { AiTimeoutError, withTimeout };
 
 export const MAX_JSON_PAYLOAD_BYTES = 15 * 1024 * 1024; // 15 MB raw JSON cap for <=10 MB base64 uploads
 export const ALLOWED_SYLLABUS_STAFF_ROLES = new Set(['faculty', 'hod', 'admin']);
 const ADMIN_EMAILS = new Set(['principal@academiccore.edu', 'admin@academiccore.edu']);
 const ADMIN_APP_NAME = 'academiccore-serverless-security';
+const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+/**
+ * Resolves a Firebase service account path safely against the project root when relative.
+ */
+export function resolveServiceAccountFilePath(
+  rawPath: string,
+  baseDir = PROJECT_ROOT
+): string {
+  const cleaned = rawPath.trim().replace(/^["']|["']$/g, '');
+  if (!cleaned) return '';
+  const resolved = path.isAbsolute(cleaned)
+    ? path.normalize(cleaned)
+    : path.resolve(baseDir, cleaned);
+  if (!path.isAbsolute(cleaned)) {
+    const rel = path.relative(baseDir, resolved);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw new AuthConfigurationError('Configured Firebase credentials path escapes project root.');
+    }
+  }
+  return resolved;
+}
 
 export interface HttpResult {
   statusCode: number;
@@ -122,10 +147,11 @@ function getOrInitializeAdminApp(env: Record<string, string | undefined>): App {
 
   const credPath = env.FIREBASE_SERVICE_ACCOUNT_PATH || env.GOOGLE_APPLICATION_CREDENTIALS;
   if (credPath && credPath.trim()) {
-    if (!fs.existsSync(credPath.trim())) {
+    const resolvedPath = resolveServiceAccountFilePath(credPath);
+    if (!resolvedPath || !fs.existsSync(resolvedPath)) {
       throw new AuthConfigurationError('Configured Firebase credentials file was not found.');
     }
-    const fileJson = fs.readFileSync(credPath.trim(), 'utf-8');
+    const fileJson = fs.readFileSync(resolvedPath, 'utf-8');
     return initializeApp(
       {
         credential: cert(JSON.parse(fileJson) as ServiceAccount),

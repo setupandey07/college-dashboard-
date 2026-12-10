@@ -461,7 +461,12 @@ const AppContent: React.FC = () => {
         <Header
           currentTab={currentTab}
           onSelectTab={(tab, options) => handleNavigate(tab, options)}
-          onOpenAiAssistant={() => window.dispatchEvent(new Event('open-study-companion'))}
+          onOpenAiAssistant={
+            effectiveRole &&
+            ['student', 'faculty', 'hod', 'lab_assistant', 'admin'].includes(effectiveRole)
+              ? () => window.dispatchEvent(new Event('open-study-companion'))
+              : undefined
+          }
           onNavigateToProfile={() => setCurrentTab('profile')}
           onOpenMobileMenu={() => setIsMobileMenuOpen(true)}
         />
@@ -475,10 +480,13 @@ const AppContent: React.FC = () => {
         </main>
       </div>
 
-      {/* Floating AI Study Companion (Bottom-Right) */}
-      <Suspense fallback={null}>
-        <FloatingStudyCompanion />
-      </Suspense>
+      {/* Floating AI Study Companion (Academic & Oversight Roles Only) */}
+      {effectiveRole &&
+        ['student', 'faculty', 'hod', 'lab_assistant', 'admin'].includes(effectiveRole) && (
+          <Suspense fallback={null}>
+            <FloatingStudyCompanion />
+          </Suspense>
+        )}
 
       {/* Urgent Circular Pop-up Modal for other users */}
       <UrgentNoticeModal onNavigateToAnnouncements={() => setCurrentTab('announcements')} />

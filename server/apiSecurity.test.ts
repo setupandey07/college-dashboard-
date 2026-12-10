@@ -7,7 +7,9 @@ import {
   extractBearerToken,
   MAX_JSON_PAYLOAD_BYTES,
   resolveCallerRole,
-  SlidingWindowRateLimiter
+  resolveServiceAccountFilePath,
+  SlidingWindowRateLimiter,
+  withTimeout
 } from './apiSecurity';
 
 function createMockDb(records: Array<{ id: string; data: Record<string, any> }>) {
@@ -312,6 +314,96 @@ test('executeSecuredAiAssistant enforces auth, role scoping, rate limits, and se
   assert.equal(usedApiKey, 'server-secret-only');
 });
 
+test('executeSecuredAiAssistant supports multi-turn history (max 8) and returns 504 AI_TIMEOUT on slow calls', async () => {
+  const {
+    executeSecuredAiAssistant,
+    sanitizeAssistantHistory
+  } = await import('./aiAssistant');
+
+  const rawTurns = Array.from({ length: 12 }, (_, idx) => ({
+    role: idx % 2 === 0 ? 'user' : 'model',
+    text: `Turn ${idx + 1}`
+  }));
+  const sanitized = sanitizeAssistantHistory([
+    ...rawTurns,
+    { role: 'invalid', text: 'skip me' },
+    { role: 'user', text: '   ' }
+  ]);
+  assert.equal(sanitized.length, 8);
+  assert.equal(sanitized[0].text, 'Turn 5');
+  assert.equal(sanitized[7].text, 'Turn 12');
+
+  const db = createMockDb([{ id: 'uid-student', data: { role: 'student' } }]);
+  const adminServices = {
+    async verifyIdToken() {
+      return { uid: 'uid-student' } as any;
+    },
+    db
+  };
+
+  let capturedHistoryLen = 0;
+  let capturedSystemPrompt = '';
+  const historyRes = await executeSecuredAiAssistant(
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer student.jwt.token' },
+      body: {
+        mode: 'intelligence',
+        prompt: 'What next?',
+        history: [
+          { role: 'user', text: 'Explain PID controller' },
+          { role: 'model', text: 'PID uses P, I, and D terms.' }
+        ]
+      }
+    },
+    {
+      adminServices,
+      env: { GEMINI_API_KEY: 'server-secret-only' },
+      generateTextFn: async (_prompt, _key, ctx) => {
+        capturedHistoryLen = ctx?.history.length || 0;
+        capturedSystemPrompt = ctx?.systemInstruction || '';
+        return 'Next, tune Kp first.';
+      }
+    }
+  );
+  assert.equal(historyRes.statusCode, 200);
+  assert.equal(capturedHistoryLen, 2);
+  assert.match(capturedSystemPrompt, /Non-Local Outing/);
+
+  const timeoutRes = await executeSecuredAiAssistant(
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer student.jwt.token' },
+      body: { mode: 'intelligence', prompt: 'Slow question' }
+    },
+    {
+      adminServices,
+      env: { GEMINI_API_KEY: 'server-secret-only' },
+      timeoutMs: 15,
+      generateTextFn: () =>
+        new Promise((resolve) => {
+          setTimeout(() => resolve('Too late'), 150);
+        })
+    }
+  );
+  assert.equal(timeoutRes.statusCode, 504);
+  assert.equal(timeoutRes.body.code, 'AI_TIMEOUT');
+});
+
+test('resolveServiceAccountFilePath resolves relative paths safely and rejects traversal; withTimeout rejects cleanly', async () => {
+  const fakeBase = path.resolve('/repo/academiccore');
+  assert.equal(
+    resolveServiceAccountFilePath('academiccore-face-engine/backend/secrets/sa.json', fakeBase),
+    path.join(fakeBase, 'academiccore-face-engine', 'backend', 'secrets', 'sa.json')
+  );
+  assert.throws(() => resolveServiceAccountFilePath('../outside-secret.json', fakeBase));
+
+  await assert.rejects(
+    () => withTimeout(new Promise((resolve) => setTimeout(resolve, 100)), 10, 'TestOp'),
+    /TestOp timed out/
+  );
+});
+
 test('client src/ and .env.example contain zero browser Gemini API keys or @google/genai imports', async () => {
   const rootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
   const srcDir = path.join(rootDir, 'src');
@@ -341,8 +433,12 @@ test('client src/ and .env.example contain zero browser Gemini API keys or @goog
   assert.doesNotMatch(envExample, /VITE_GEMINI_API_KEY/);
   assert.match(envExample, /GEMINI_API_KEY=/);
 
-  const { askAcademicCopilot } = await import('../src/services/geminiService');
-  const fallback = await askAcademicCopilot('How does attendance threshold work?', 'student');
-  assert.match(fallback, /Attendance & Shortage Management Advisory/);
-  assert.match(fallback, /offline academic assistance|active institutional session/i);
+  const { requestAuthenticatedAiAssistant } = await import('../src/services/aiApiClient');
+  const offlineRes = await requestAuthenticatedAiAssistant({
+    mode: 'intelligence',
+    prompt: 'How does attendance threshold work?'
+  });
+  assert.equal(offlineRes.ok, false);
+  assert.equal(offlineRes.source, 'offline');
+  assert.match(offlineRes.errorMessage || '', /Sign in with an active institutional session/i);
 });
