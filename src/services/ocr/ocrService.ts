@@ -1,9 +1,15 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { createWorker, type Worker as TesseractWorker } from 'tesseract.js';
+import { createWorker, PSM, type Worker as TesseractWorker } from 'tesseract.js';
 import type { MasterNote } from '../../types';
 import { getAcademicDownloadUrl } from '../storage/supabaseStorage';
 import { callOcrChunksApi, invalidateNoteChunkCache } from '../firestore/noteChunks';
+import { preprocessImageForOcr } from './imagePreprocessing';
+import {
+  assessTextQuality,
+  isCorruptedChunk,
+  normalizeExtractedText,
+} from './textNormalization';
 
 // Configure PDF.js worker using Vite's static asset URL import.
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -15,13 +21,12 @@ export const ALLOWED_DOCUMENT_MIME_TYPES = [
 ] as const;
 export const MAX_DOCUMENT_SIZE_BYTES = 50 * 1024 * 1024;
 
-const DIGITAL_TEXT_MIN_CHARS = 40;
 const CHUNK_SIZE = 1100;
 const CHUNK_OVERLAP = 150;
 const FLUSH_BATCH_THRESHOLD = 25;
 const MAX_PDF_PAGES = 150;
-const MAX_RENDER_DIMENSION = 2000;
-const PDF_RENDER_SCALE = 1.5;
+const MAX_RENDER_DIMENSION = 3600;
+const PDF_RENDER_SCALE = 3.5; // ~252-300 DPI on standard Letter/A4 pages
 
 export interface OcrProgress {
   stage: 'preparing' | 'extracting' | 'saving' | 'committing';
@@ -80,13 +85,13 @@ function throwIfAborted(signal?: AbortSignal): void {
   }
 }
 
-function splitTextIntoChunks(
+export function splitTextIntoChunks(
   rawText: string,
   pageNumber: number,
   extractionMethod: 'pdf_text' | 'tesseract_ocr',
   startIndex: number
 ): PendingChunk[] {
-  const normalized = rawText.replace(/\s+/g, ' ').trim();
+  const normalized = normalizeExtractedText(rawText);
   if (!normalized) return [];
 
   const chunks: PendingChunk[] = [];
@@ -94,9 +99,27 @@ function splitTextIntoChunks(
   let chunkIndex = startIndex;
 
   while (offset < normalized.length) {
-    const end = Math.min(normalized.length, offset + CHUNK_SIZE);
+    let end = Math.min(normalized.length, offset + CHUNK_SIZE);
+
+    // Prefer breaking cleanly on paragraph, line, or word boundaries.
+    if (end < normalized.length) {
+      const windowSlice = normalized.slice(offset, end);
+      const minBreak = Math.floor(CHUNK_SIZE * 0.55);
+      const paraBreak = windowSlice.lastIndexOf('\n\n');
+      const lineBreak = windowSlice.lastIndexOf('\n');
+      const spaceBreak = windowSlice.lastIndexOf(' ');
+
+      if (paraBreak >= minBreak) {
+        end = offset + paraBreak;
+      } else if (lineBreak >= minBreak) {
+        end = offset + lineBreak;
+      } else if (spaceBreak >= minBreak) {
+        end = offset + spaceBreak;
+      }
+    }
+
     const slice = normalized.slice(offset, end).trim();
-    if (slice) {
+    if (slice && !isCorruptedChunk(slice)) {
       chunks.push({
         chunkIndex,
         pageNumber,
@@ -105,11 +128,139 @@ function splitTextIntoChunks(
       });
       chunkIndex += 1;
     }
+
     if (end >= normalized.length) break;
     offset = Math.max(offset + 1, end - CHUNK_OVERLAP);
+    // Advance to the next word/line start so overlap doesn't start mid-word
+    while (offset < normalized.length && normalized[offset] === ' ') {
+      offset += 1;
+    }
   }
 
   return chunks;
+}
+
+interface PdfTextItemBox {
+  str: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+function formatLineItems(items: PdfTextItemBox[]): string {
+  if (items.length === 0) return '';
+  const sorted = [...items].sort((a, b) => a.x - b.x);
+  let line = '';
+  let prevEndX = sorted[0].x;
+  let prevHeight = sorted[0].height || 10;
+
+  for (let i = 0; i < sorted.length; i += 1) {
+    const item = sorted[i];
+    const text = item.str;
+    if (!text) continue;
+
+    if (i === 0) {
+      line += text;
+      prevEndX = item.x + item.width;
+      prevHeight = item.height || prevHeight;
+      continue;
+    }
+
+    const gap = item.x - prevEndX;
+    const charApprox = Math.max(3, (item.height || prevHeight) * 0.45);
+    if (gap > charApprox * 4.5 && !line.endsWith(' ')) {
+      // Wide horizontal gap (table cell or aligned column)
+      line += ' | ';
+    } else if (gap > charApprox * 0.35 && !line.endsWith(' ') && !text.startsWith(' ')) {
+      line += ' ';
+    }
+    line += text;
+    prevEndX = Math.max(prevEndX, item.x + item.width);
+    prevHeight = item.height || prevHeight;
+  }
+
+  return line.trim();
+}
+
+function buildLinesFromItems(items: PdfTextItemBox[]): string {
+  if (items.length === 0) return '';
+
+  const ySorted = [...items].sort((a, b) => b.y - a.y || a.x - b.x);
+  const lines: { y: number; height: number; items: PdfTextItemBox[] }[] = [];
+
+  for (const item of ySorted) {
+    const last = lines[lines.length - 1];
+    const tol = Math.max(3, (item.height || 10) * 0.45);
+    if (last && Math.abs(last.y - item.y) <= tol) {
+      last.items.push(item);
+    } else {
+      lines.push({ y: item.y, height: item.height || 10, items: [item] });
+    }
+  }
+
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const formatted = formatLineItems(lines[i].items);
+    if (!formatted) continue;
+    if (i > 0 && out.length > 0) {
+      const yGap = lines[i - 1].y - lines[i].y;
+      const lineH = Math.max(8, lines[i].height);
+      if (yGap > lineH * 1.65) {
+        out.push('');
+      }
+    }
+    out.push(formatted);
+  }
+
+  return out.join('\n');
+}
+
+/**
+ * Extracts PDF.js text with layout awareness: preserves line breaks, paragraph
+ * gaps, table cell gaps, and detects two-column academic pages.
+ */
+async function extractPdfPageTextWithLayout(page: any): Promise<string> {
+  const viewport = page.getViewport({ scale: 1 });
+  const pageWidth = viewport.width || 600;
+  const textContent = await page.getTextContent();
+
+  const items: PdfTextItemBox[] = [];
+  for (const raw of textContent.items || []) {
+    if (typeof raw?.str !== 'string' || !raw.str.trim()) continue;
+    const transform = Array.isArray(raw.transform) ? raw.transform : [1, 0, 0, 1, 0, 0];
+    items.push({
+      str: raw.str,
+      x: Number(transform[4]) || 0,
+      y: Number(transform[5]) || 0,
+      width: Math.max(0, Number(raw.width) || 0),
+      height: Math.abs(Number(raw.height) || Number(transform[0]) || 10),
+    });
+  }
+
+  if (items.length === 0) return '';
+
+  // Detect two-column layout: substantial items on both left (< 46% width) and
+  // right (> 54% width) with very few items crossing the central gutter.
+  const leftItems = items.filter((it) => it.x + it.width <= pageWidth * 0.48);
+  const rightItems = items.filter((it) => it.x >= pageWidth * 0.52);
+  const crossingItems = items.filter(
+    (it) => it.x < pageWidth * 0.48 && it.x + it.width > pageWidth * 0.52
+  );
+
+  const isTwoColumn =
+    leftItems.length >= 12 &&
+    rightItems.length >= 12 &&
+    crossingItems.length <= Math.max(3, items.length * 0.06);
+
+  if (isTwoColumn) {
+    const leftText = buildLinesFromItems(leftItems);
+    const rightText = buildLinesFromItems(rightItems);
+    const headerOrFooter = buildLinesFromItems(crossingItems);
+    return [headerOrFooter, leftText, rightText].filter(Boolean).join('\n\n');
+  }
+
+  return buildLinesFromItems(items);
 }
 
 async function renderPdfPageToBlob(page: any): Promise<Blob> {
@@ -188,7 +339,13 @@ export async function extractDocumentPages({
 
   const getTesseractWorker = async (): Promise<TesseractWorker> => {
     if (!tesseractWorker) {
-      tesseractWorker = await createWorker(language);
+      const worker = await createWorker(language);
+      await worker.setParameters({
+        tessedit_pageseg_mode: PSM.AUTO,
+        preserve_interword_spaces: '1',
+        user_defined_dpi: '300',
+      });
+      tesseractWorker = worker;
     }
     return tesseractWorker;
   };
@@ -201,15 +358,17 @@ export async function extractDocumentPages({
         stage: 'extracting',
         currentPage: 1,
         totalPages: 1,
-        message: 'Running OCR on image...',
+        message: 'Preprocessing & running OCR on image...',
       });
 
+      const preprocessed = await preprocessImageForOcr(blob);
+      throwIfAborted(signal);
       const worker = await getTesseractWorker();
       throwIfAborted(signal);
-      const { data } = await worker.recognize(blob);
+      const { data } = await worker.recognize(preprocessed);
       throwIfAborted(signal);
 
-      const text = (data?.text || '').trim();
+      const text = normalizeExtractedText(data?.text || '');
       await onPageExtracted({
         pageNumber: 1,
         text,
@@ -247,18 +406,15 @@ export async function extractDocumentPages({
 
         const page = await pdfDoc.getPage(pageNum);
         try {
-          const textContent = await page.getTextContent();
-          const embeddedText = (textContent.items || [])
-            .map((item: any) => (typeof item?.str === 'string' ? item.str : ''))
-            .join(' ')
-            .replace(/\s+/g, ' ')
-            .trim();
+          const rawEmbedded = await extractPdfPageTextWithLayout(page);
+          const quality = assessTextQuality(rawEmbedded);
 
-          let pageText = embeddedText;
+          let pageText = '';
           let method: 'pdf_text' | 'tesseract_ocr' = 'pdf_text';
 
-          if (embeddedText.replace(/\s+/g, '').length >= DIGITAL_TEXT_MIN_CHARS) {
+          if (quality.usable) {
             digitalPages += 1;
+            pageText = normalizeExtractedText(rawEmbedded);
           } else {
             scannedPages += 1;
             method = 'tesseract_ocr';
@@ -266,14 +422,16 @@ export async function extractDocumentPages({
               stage: 'extracting',
               currentPage: pageNum,
               totalPages: pagesToProcess,
-              message: `Running OCR on scanned page ${pageNum} of ${pagesToProcess}...`,
+              message: `Running high-res OCR on page ${pageNum} of ${pagesToProcess}...`,
             });
             const pageBlob = await renderPdfPageToBlob(page);
             throwIfAborted(signal);
+            const preprocessed = await preprocessImageForOcr(pageBlob);
+            throwIfAborted(signal);
             const worker = await getTesseractWorker();
             throwIfAborted(signal);
-            const { data } = await worker.recognize(pageBlob);
-            pageText = (data?.text || '').replace(/\s+/g, ' ').trim();
+            const { data } = await worker.recognize(preprocessed);
+            pageText = normalizeExtractedText(data?.text || '');
           }
 
           await onPageExtracted({
@@ -392,9 +550,9 @@ export async function runNoteOcr({
         onProgress?.(prog);
       },
       onPageExtracted: async ({ pageNumber, text, extractionMethod }) => {
-        const normalized = text.replace(/\s+/g, ' ').trim();
+        const normalized = normalizeExtractedText(text);
         if (normalized && snippet.length < 900) {
-          snippet = `${snippet}${snippet ? ' ' : ''}${normalized}`.slice(0, 900);
+          snippet = `${snippet}${snippet ? '\n' : ''}${normalized}`.slice(0, 900);
         }
 
         const pageChunks = splitTextIntoChunks(normalized, pageNumber, extractionMethod, nextChunkIndex);

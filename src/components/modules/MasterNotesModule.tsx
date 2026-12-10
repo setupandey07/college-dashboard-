@@ -1425,23 +1425,23 @@ const handleDeleteNote = async (noteId: string) => {
                       {isLoadingViewingChunks ? (
                         <p className="text-[11px] text-slate-400">Loading extracted text...</p>
                       ) : viewingNoteChunks.length > 0 ? (
-                        <div className="max-h-32 overflow-y-auto p-2 rounded bg-white border border-slate-200 text-[11px] text-slate-700 space-y-1.5">
-                          {viewingNoteChunks.slice(0, 4).map((chunk) => (
-                            <p key={chunk.id} className="leading-relaxed">
+                        <div className="max-h-60 overflow-y-auto p-2.5 rounded bg-white border border-slate-200 text-[11px] text-slate-700 space-y-2.5">
+                          {viewingNoteChunks.slice(0, 12).map((chunk) => (
+                            <p key={chunk.id} className="leading-relaxed whitespace-pre-line">
                               <span className="font-mono text-[10px] font-bold text-indigo-600 mr-1.5">
                                 [p.{chunk.pageNumber}]
                               </span>
                               {chunk.text}
                             </p>
                           ))}
-                          {viewingNoteChunks.length > 4 && (
+                          {viewingNoteChunks.length > 12 && (
                             <p className="text-[10px] text-slate-400 italic">
-                              +{viewingNoteChunks.length - 4} more searchable chunks indexed
+                              +{viewingNoteChunks.length - 12} more searchable chunks indexed
                             </p>
                           )}
                         </div>
                       ) : viewingNote.ocrSnippet ? (
-                        <p className="text-[11px] text-slate-600 bg-white p-2 rounded border border-slate-200 line-clamp-3">
+                        <p className="text-[11px] text-slate-600 bg-white p-2 rounded border border-slate-200 whitespace-pre-line line-clamp-4">
                           {viewingNote.ocrSnippet}
                         </p>
                       ) : null}
