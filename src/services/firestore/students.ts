@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   setDoc,
   deleteDoc,
@@ -76,6 +77,43 @@ export async function getStudentByExactEmail(email: string): Promise<StudentReco
   } catch (error) {
     console.warn(`[getStudentByExactEmail] Notice for ${normEmail}:`, error);
     return null;
+  }
+}
+
+export async function getStudentByExactEmailStrict(
+  email: string,
+  uid?: string
+): Promise<StudentRecord | null> {
+  const normEmail = (email || '').trim().toLowerCase();
+  const cleanUid = (uid || '').trim();
+  const runLookup = async (): Promise<StudentRecord | null> => {
+    if (cleanUid) {
+      const byId = await getDoc(doc(db, COLLECTION, cleanUid));
+      if (byId.exists()) {
+        return { id: byId.id, ...byId.data() } as StudentRecord;
+      }
+      const qUid = query(collection(db, COLLECTION), where('userId', '==', cleanUid));
+      const uidSnap = await getDocs(qUid);
+      if (!uidSnap.empty) {
+        const d = uidSnap.docs[0];
+        return { id: d.id, ...d.data() } as StudentRecord;
+      }
+    }
+    if (!normEmail) return null;
+    const q = query(collection(db, COLLECTION), where('email', '==', normEmail));
+    const snap = await getDocs(q);
+    if (!snap.empty) {
+      const d = snap.docs[0];
+      return { id: d.id, ...d.data() } as StudentRecord;
+    }
+    return null;
+  };
+
+  try {
+    return await runLookup();
+  } catch {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    return await runLookup();
   }
 }
 
@@ -172,23 +210,37 @@ export async function createOrUpdateStudentProfile(
       'https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?w=150&auto=format&fit=crop&q=80'
   };
 
+  let resolvedUser: UserProfile = userProfile;
+  let resolvedStudent: StudentRecord = studentRecord;
+
   try {
     const studentDocRef = doc(db, COLLECTION, studentRecord.id);
-    await setDoc(studentDocRef, sanitizeForFirestore({
-      ...studentRecord,
-      updatedAt: serverTimestamp()
-    }), { merge: true });
+    const existingStudentSnap = await getDoc(studentDocRef);
+    if (existingStudentSnap.exists()) {
+      resolvedStudent = { id: existingStudentSnap.id, ...existingStudentSnap.data() } as StudentRecord;
+    } else {
+      await setDoc(studentDocRef, sanitizeForFirestore({
+        ...studentRecord,
+        updatedAt: serverTimestamp()
+      }), { merge: true });
+    }
 
     const userDocRef = doc(db, 'users', userProfile.id);
-    await setDoc(userDocRef, sanitizeForFirestore({
-      ...userProfile,
-      updatedAt: serverTimestamp()
-    }), { merge: true });
+    const existingUserSnap = await getDoc(userDocRef);
+    if (existingUserSnap.exists()) {
+      resolvedUser = { id: existingUserSnap.id, ...existingUserSnap.data() } as UserProfile;
+    } else {
+      await setDoc(userDocRef, sanitizeForFirestore({
+        ...userProfile,
+        profileCompleted: false,
+        updatedAt: serverTimestamp()
+      }), { merge: true });
+    }
   } catch (err) {
     console.warn('[createOrUpdateStudentProfile] Firestore sync notice:', err);
   }
 
-  return { user: userProfile, student: studentRecord };
+  return { user: resolvedUser, student: resolvedStudent };
 }
 
 export async function deleteStudent(studentId: string): Promise<void> {

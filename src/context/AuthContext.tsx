@@ -9,10 +9,12 @@ import {
   onAuthStateChanged,
   User as FirebaseUser
 } from 'firebase/auth';
-import { auth, db, testConnection } from '../lib/firebase';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { auth, db, sanitizeForFirestore, testConnection } from '../lib/firebase';
+import { doc, onSnapshot, setDoc, serverTimestamp } from 'firebase/firestore';
 import { UserProfile, UserRole } from '../types';
 import {
+  fetchUserDocWithRetry,
+  getUserByExactEmailStrict,
   getUserByExactEmail,
   getUserById,
   createOrUpdateAdminProfile,
@@ -22,6 +24,7 @@ import {
 } from '../services/firestore';
 import {
   getStudentByExactEmail,
+  getStudentByExactEmailStrict,
   createOrUpdateStudentProfile,
   updateStudentProfile
 } from '../services/firestore/students';
@@ -32,6 +35,12 @@ import {
   isAuthorizedDevAdminIdentity
 } from '../lib/authHelpers';
 import { validatePhoneNumber } from '../lib/phoneValidation';
+import {
+  clearProfileCompletedBackupFlag,
+  evaluateStudentProfileCompletion,
+  readProfileCompletedBackupFlag,
+  writeProfileCompletedBackupFlag
+} from '../lib/profileCompletion';
 
 export type AuthState =
   | 'INITIAL_LOADING'
@@ -120,7 +129,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
-    const targetDocId = currentUser?.id || firebaseUser.uid;
+    const targetDocId = firebaseUser.uid || currentUser?.id;
     if (!targetDocId) return;
 
     let unsub: (() => void) | null = null;
@@ -130,8 +139,37 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         userRef,
         (snap) => {
           if (snap.exists()) {
-            const data = snap.data();
-            setCurrentUser((prev) => (prev ? { ...prev, ...data } : (data as UserProfile)));
+            const data = snap.data() as Record<string, any>;
+            setCurrentUser((prev) => {
+              const base = (prev ? { ...prev, ...data } : { id: snap.id, ...data }) as UserProfile;
+              if (base.role === 'student') {
+                const evalRes = evaluateStudentProfileCompletion(base as any, {
+                  localBackupCompleted: readProfileCompletedBackupFlag(targetDocId)
+                });
+                return {
+                  ...base,
+                  id: targetDocId,
+                  departmentCode: evalRes.normalized.departmentCode,
+                  department: evalRes.normalized.department,
+                  semester: evalRes.normalized.semester,
+                  section: evalRes.normalized.section,
+                  phone: evalRes.normalized.phone,
+                  isProfileComplete: evalRes.isComplete,
+                  profileCompleted: evalRes.isComplete
+                };
+              }
+              const completeFlag = Boolean(
+                data.profileCompleted === true ||
+                data.isProfileComplete === true ||
+                prev?.isProfileComplete === true
+              );
+              return {
+                ...base,
+                id: targetDocId,
+                isProfileComplete: completeFlag,
+                profileCompleted: completeFlag
+              };
+            });
           }
         },
         (err) => {
@@ -230,31 +268,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             return;
           }
 
-          // Exact domain valid (@student.nitandhra.ac.in). Now verify database record.
-          let [existingUser, studentRecord] = await Promise.all([
-            getUserByExactEmail(normEmail),
-            getStudentByExactEmail(normEmail)
+          // Exact domain valid (@student.nitandhra.ac.in). Fetch users/{uid} with retry first.
+          const [uidUserFetch, studentRecord] = await Promise.all([
+            normUid ? fetchUserDocWithRetry(normUid) : Promise.resolve({ exists: false, id: '', data: null }),
+            getStudentByExactEmailStrict(normEmail, normUid)
           ]);
 
+          let existingUser: (UserProfile & Record<string, any>) | null = uidUserFetch.data;
+          if (!uidUserFetch.exists) {
+            existingUser = await getUserByExactEmailStrict(normEmail);
+          }
+
           // Automatic Student Provisioning:
-          // Verified official institutional student account! If not yet in database,
-          // auto-provision their academic record with isProfileComplete = false.
+          // ONLY provision when users/{uid} genuinely does NOT exist AND no email/student record exists.
           let isNewlyProvisioned = false;
-          if (!existingUser && !studentRecord) {
-            try {
-              isNewlyProvisioned = true;
-              const provisioned = await createOrUpdateStudentProfile(
-                normUid || `stu-${normEmail.split('@')[0]}`,
-                normEmail,
-                credentials.displayName,
-                credentials.photoURL,
-                false // isProfileComplete: false
-              );
-              existingUser = provisioned.user;
-              studentRecord = provisioned.student;
-            } catch (provErr) {
-              console.warn('Auto student provisioning warning:', provErr);
-            }
+          if (!uidUserFetch.exists && !existingUser && !studentRecord) {
+            isNewlyProvisioned = true;
+            const provisioned = await createOrUpdateStudentProfile(
+              normUid || `stu-${normEmail.split('@')[0]}`,
+              normEmail,
+              credentials.displayName,
+              credentials.photoURL,
+              false // isProfileComplete: false
+            );
+            existingUser = provisioned.user;
           }
 
           // Check if disabled
@@ -270,36 +307,57 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             return;
           }
 
-          // Construct verified student profile
+          const canonicalUid = normUid || existingUser?.id || studentRecord?.userId || studentRecord?.id || `stu-${normEmail.split('@')[0]}`;
+          const localBackupCompleted = readProfileCompletedBackupFlag(canonicalUid);
+          const completionEval = evaluateStudentProfileCompletion(existingUser as any, {
+            fallbackStudent: studentRecord as any,
+            localBackupCompleted,
+            isNewlyProvisioned
+          });
+
           const emailPrefix = normEmail.split('@')[0] || 'student';
-          const rollNum = studentRecord?.rollNumber || studentRecord?.registrationNumber || emailPrefix.toUpperCase();
+          const rollNum = studentRecord?.rollNumber || studentRecord?.registrationNumber || existingUser?.regId || emailPrefix.toUpperCase();
+          const deptCode = completionEval.normalized.departmentCode;
+          const deptName = completionEval.normalized.department;
+          const sem = completionEval.normalized.semester;
+          const sec = completionEval.normalized.section;
+          const resolvedPhone = completionEval.normalized.phone;
 
-          const rawDeptCode = existingUser?.departmentCode || studentRecord?.departmentId?.toUpperCase() || '';
-          const hasAssignedDept = Boolean(rawDeptCode && rawDeptCode !== 'UNASSIGNED' && rawDeptCode !== 'unassigned');
-          const deptCode = hasAssignedDept ? rawDeptCode : 'UNASSIGNED';
-          const deptName = hasAssignedDept ? (existingUser?.department || studentRecord?.departmentName || 'Department') : 'Unassigned Department';
-          const sem = Number(existingUser?.semester || studentRecord?.semester || 0);
-          const sec = existingUser?.section || studentRecord?.section || '';
-
+          const hasAssignedDept = Boolean(deptCode && deptCode !== 'UNASSIGNED');
           const hasAcademicPlacement = hasAssignedDept && sem > 0 && Boolean(sec);
+          const isProfileComplete = completionEval.isComplete;
 
-          const hasRequiredFields =
-            Boolean(existingUser?.phone) &&
-            Boolean(existingUser?.address) &&
-            Boolean(existingUser?.parentName || existingUser?.guardianName) &&
-            Boolean(existingUser?.dateOfBirth);
-
-          const isProfileComplete = isNewlyProvisioned ? false : Boolean(existingUser?.isProfileComplete && hasAcademicPlacement && hasRequiredFields);
+          // Backfill `{ profileCompleted: true }` cleanly if core academic fields already exist on doc
+          if (completionEval.shouldPersistFlag && canonicalUid) {
+            try {
+              await setDoc(
+                doc(db, 'users', canonicalUid),
+                sanitizeForFirestore({
+                  departmentCode: deptCode,
+                  department: deptName,
+                  semester: sem,
+                  section: sec,
+                  phone: resolvedPhone,
+                  profileCompleted: true,
+                  isProfileComplete: true,
+                  updatedAt: serverTimestamp()
+                }),
+                { merge: true }
+              );
+            } catch (backfillErr) {
+              console.warn('[AuthContext] Automatic profileCompleted backfill notice:', backfillErr);
+            }
+          }
 
           const resolvedStudentProfile: UserProfile = {
             ...(existingUser || {}),
-            id: studentRecord?.userId || studentRecord?.id || existingUser?.id || normUid || `stu-${emailPrefix}`,
+            id: canonicalUid,
             name: studentRecord?.name || existingUser?.name || credentials.displayName || `NIT Andhra Student (${rollNum})`,
             email: normEmail,
             role: 'student',
             department: deptName,
             departmentCode: deptCode,
-            phone: existingUser?.phone || '',
+            phone: resolvedPhone,
             dateOfBirth: existingUser?.dateOfBirth || '',
             address: existingUser?.address || '',
             parentName: existingUser?.parentName || existingUser?.guardianName || '',
@@ -314,11 +372,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             joiningYear: String(studentRecord?.admissionYear || existingUser?.joiningYear || new Date().getFullYear()),
             status: 'active',
             isProfileComplete: Boolean(isProfileComplete),
+            profileCompleted: Boolean(isProfileComplete),
             avatar:
               credentials.photoURL ||
               existingUser?.avatar ||
               'https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?w=150&auto=format&fit=crop&q=80'
           };
+
+          // Ensure legacy email-only student profile is also linked to users/{uid} when missing
+          if (!uidUserFetch.exists && existingUser && normUid && existingUser.id !== normUid) {
+            try {
+              await setDoc(
+                doc(db, 'users', normUid),
+                sanitizeForFirestore({
+                  ...resolvedStudentProfile,
+                  id: normUid,
+                  uid: normUid,
+                  updatedAt: serverTimestamp()
+                }),
+                { merge: true }
+              );
+            } catch (_) {}
+          }
+
+          if (isProfileComplete) {
+            writeProfileCompletedBackupFlag(canonicalUid, true);
+          }
 
           // Save verified session for page reload persistence
           try {
@@ -344,7 +423,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         // -------------------------------------------------------------
         // STEP 3: Check Other Authorized Roles (Associate Dean, HOD, Faculty, Lab Assistant, Caretaker, Security Guard)
         // -------------------------------------------------------------
-        let existingStaffUser = await getUserByExactEmail(normEmail);
+        const staffUidFetch = normUid
+          ? await fetchUserDocWithRetry(normUid)
+          : { exists: false, id: '', data: null };
+        let existingStaffUser = staffUidFetch.data;
+        if (!staffUidFetch.exists) {
+          existingStaffUser = await getUserByExactEmailStrict(normEmail);
+        }
 
         // If institutional faculty domain or designated staff email, auto-provision if not in DB
         if (!existingStaffUser && (normEmail.includes('dean') || normEmail.includes('welfare') || normEmail.includes('guard') || normEmail.includes('security') || normEmail.includes('caretaker') || normEmail.includes('faculty') || normEmail.includes('prof') || normEmail.includes('lab') || normEmail.endsWith('@nitandhra.ac.in'))) {
@@ -468,7 +553,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               );
 
           const isStaffProfileComplete = Boolean(
-            (existingStaffUser.isProfileComplete || (isHod && hasStaffDept) || ((isCaretakerUser || isSecurityGuardUser || isAssociateDeanUser) && Boolean(existingStaffUser.phone))) &&
+            (
+              existingStaffUser.profileCompleted === true ||
+              existingStaffUser.isProfileComplete ||
+              (isHod && hasStaffDept) ||
+              ((isCaretakerUser || isSecurityGuardUser || isAssociateDeanUser) && Boolean(existingStaffUser.phone))
+            ) &&
             hasStaffRequiredFields &&
             hasSubjectOnboarding
           );
@@ -511,8 +601,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             assignedSubjectIds: rawAssigned,
             assignedSubjectNames: rawAssignedNames,
             hasCompletedSubjectOnboarding: hasSubjectOnboarding,
-            isProfileComplete: Boolean(isStaffProfileComplete)
+            isProfileComplete: Boolean(isStaffProfileComplete),
+            profileCompleted: Boolean(isStaffProfileComplete)
           };
+
+          if (isStaffProfileComplete && staffProfileWithStatus.id) {
+            writeProfileCompletedBackupFlag(staffProfileWithStatus.id, true);
+          }
 
           // Save verified session for page reload persistence
           try {
@@ -986,6 +1081,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       sessionStorage.removeItem(SESSION_STORAGE_KEY);
     } catch (_) {}
+    clearProfileCompletedBackupFlag(firebaseUser?.uid || currentUser?.id);
 
     originalAdminProfileRef.current = null;
     setFirebaseUser(null);
@@ -1165,11 +1261,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       allowedUpdates.designation = `B.Tech ${effectiveDeptCode} - Semester ${effectiveSem}`;
     }
 
-    const mergedUser = { ...currentUser, ...allowedUpdates };
+    const targetUid = firebaseUser?.uid || currentUser.id;
+    const mergedUser: UserProfile = {
+      ...currentUser,
+      ...allowedUpdates,
+      id: targetUid,
+      ...(allowedUpdates.isProfileComplete || allowedUpdates.profileCompleted
+        ? { isProfileComplete: true, profileCompleted: true }
+        : {})
+    };
+
+    const userWritePayload = sanitizeForFirestore({
+      ...allowedUpdates,
+      ...(allowedUpdates.isProfileComplete || allowedUpdates.profileCompleted
+        ? { isProfileComplete: true, profileCompleted: true }
+        : {}),
+      updatedAt: serverTimestamp()
+    });
+
+    try {
+      await setDoc(doc(db, 'users', targetUid), userWritePayload, { merge: true });
+    } catch (primaryErr) {
+      if (isFirstTimeSetup || allowedUpdates.isProfileComplete || allowedUpdates.profileCompleted) {
+        throw primaryErr;
+      }
+      await updateUserProfile(targetUid, allowedUpdates);
+    }
+
+    // Only update in-memory & backup state after Firestore write succeeds cleanly
     setCurrentUser(mergedUser);
 
-    if (originalAdminProfileRef.current && originalAdminProfileRef.current.id === currentUser.id) {
-      originalAdminProfileRef.current = { ...originalAdminProfileRef.current, ...allowedUpdates };
+    if (originalAdminProfileRef.current && originalAdminProfileRef.current.id === targetUid) {
+      originalAdminProfileRef.current = { ...originalAdminProfileRef.current, ...mergedUser };
+    }
+
+    if (mergedUser.isProfileComplete || mergedUser.profileCompleted) {
+      writeProfileCompletedBackupFlag(targetUid, true);
     }
 
     try {
@@ -1185,11 +1312,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       );
     } catch (_) {}
 
-    try {
-      await updateUserProfile(currentUser.id, allowedUpdates);
-
-      // If user is a student, also sync relevant fields to the students collection
-      if (currentUser.role === 'student') {
+    // If user is a student, sync relevant fields to students collection (best-effort)
+    if (currentUser.role === 'student') {
+      try {
         const studentUpdates: Record<string, any> = {};
         if (allowedUpdates.parentName !== undefined) studentUpdates.parentName = allowedUpdates.parentName;
         if (allowedUpdates.guardianName !== undefined) studentUpdates.parentName = allowedUpdates.guardianName;
@@ -1206,11 +1331,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           studentUpdates.year = Math.ceil(Number(allowedUpdates.semester) / 2);
         }
         if (allowedUpdates.section !== undefined) studentUpdates.section = allowedUpdates.section;
-        await updateStudentProfile(currentUser.id, studentUpdates);
+        if (Object.keys(studentUpdates).length > 0) {
+          await updateStudentProfile(targetUid, studentUpdates);
+        }
+      } catch (e) {
+        console.warn('Secondary student collection sync notice:', e);
       }
-    } catch (e) {
-      console.warn('Failed to sync user profile update to Firestore (proceeding with local session):', e);
-      // Local profile is already saved in memory and sessionStorage; do not block user
     }
   };
 

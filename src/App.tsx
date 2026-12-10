@@ -168,8 +168,11 @@ const AppContent: React.FC = () => {
     currentUser?.role === 'lab_assistant';
 
   const needsSubjectOnboarding = Boolean(isFacultyOrLab && !currentUser?.hasCompletedSubjectOnboarding);
+  const isProfileExplicitlyComplete = Boolean(
+    currentUser?.profileCompleted === true || currentUser?.isProfileComplete === true
+  );
 
-  if (currentUser && actualRole !== 'admin' && (currentUser.isProfileComplete === false || needsSubjectOnboarding)) {
+  if (currentUser && actualRole !== 'admin' && ((!isProfileExplicitlyComplete && currentUser.isProfileComplete === false) || needsSubjectOnboarding)) {
     return <CompleteProfilePage />;
   }
 

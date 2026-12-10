@@ -18,6 +18,7 @@ export interface UserProfile {
 
   // Common Profile Fields
   isProfileComplete?: boolean;
+  profileCompleted?: boolean;
   dateOfBirth?: string;
   gender?: 'male' | 'female' | 'other' | 'prefer_not_to_say';
   address?: string;
@@ -31,6 +32,8 @@ export interface UserProfile {
   parentPhone?: string;
   guardianName?: string;
   guardianContact?: string;
+  hostelBlock?: string;
+  roomNumber?: string;
   admissionYear?: number | string;
   currentAcademicYear?: string;
 
