@@ -7,7 +7,12 @@ import {
   UploadMetadata
 } from 'firebase/storage';
 import { storage } from '../lib/firebase';
-import { compressImageForUpload, ImageCompressionOptions } from '../lib/imageCompression';
+import {
+  compressImageForUpload,
+  fileToCompactDataUrl,
+  ImageCompressionOptions,
+  isStorageFallbackError
+} from '../lib/imageCompression';
 
 export { storage };
 
@@ -49,6 +54,29 @@ async function uploadBlobWithProgress(
       }
     );
   });
+}
+
+async function uploadFileWithStorageOrInlineFallback(
+  storagePath: string,
+  file: File,
+  metadata: UploadMetadata,
+  onProgress?: UploadProgressCallback
+): Promise<{ downloadUrl: string; storedInCloud: boolean }> {
+  try {
+    const downloadUrl = await uploadBlobWithProgress(storagePath, file, metadata, onProgress);
+    return { downloadUrl, storedInCloud: true };
+  } catch (storageError: any) {
+    if (!isStorageFallbackError(storageError)) {
+      throw storageError;
+    }
+    console.warn(
+      '[Storage] Cloud Storage unavailable; falling back cleanly to compact inline encoding:',
+      storageError?.code || storageError?.message || 'storage/unknown'
+    );
+    const dataUrl = await fileToCompactDataUrl(file);
+    if (onProgress) onProgress(100);
+    return { downloadUrl: dataUrl, storedInCloud: false };
+  }
 }
 
 async function prepareCompressedUploadFile(
@@ -94,21 +122,31 @@ export async function uploadAttendancePhoto(
 
   try {
     if (typeof photoData === 'string') {
-      const storageRef = ref(storage, path);
-      const metadata: UploadMetadata = { cacheControl: IMMUTABLE_CACHE_CONTROL };
-      if (photoData.startsWith('data:')) {
-        await uploadString(storageRef, photoData, 'data_url', metadata);
-      } else {
-        await uploadString(storageRef, photoData, undefined, metadata);
+      try {
+        const storageRef = ref(storage, path);
+        const metadata: UploadMetadata = { cacheControl: IMMUTABLE_CACHE_CONTROL };
+        if (photoData.startsWith('data:')) {
+          await uploadString(storageRef, photoData, 'data_url', metadata);
+        } else {
+          await uploadString(storageRef, photoData, undefined, metadata);
+        }
+        if (onProgress) onProgress(100);
+        return await getDownloadURL(storageRef);
+      } catch (err: any) {
+        if (isStorageFallbackError(err) && photoData.startsWith('data:')) {
+          console.warn('[Storage] Attendance Cloud Storage unavailable; using compressed session photo fallback.');
+          if (onProgress) onProgress(100);
+          return photoData;
+        }
+        throw err;
       }
-      if (onProgress) onProgress(100);
-      return await getDownloadURL(storageRef);
     }
 
     const { uploadFile, contentType } = await prepareCompressedUploadFile(photoData, {
       outputMimeType: 'image/jpeg'
     });
-    return await uploadBlobWithProgress(path, uploadFile, { contentType }, onProgress);
+    const res = await uploadFileWithStorageOrInlineFallback(path, uploadFile, { contentType }, onProgress);
+    return res.downloadUrl;
   } catch (storageError: any) {
     console.error('[Storage] Attendance photo upload failed:', storageError);
     throw new Error(`Failed to upload attendance photo to Firebase Storage: ${storageError?.message || 'Storage error'}`);
@@ -143,8 +181,8 @@ export async function uploadUnitNoteFile(
   const storagePath = `unit_notes/${cleanDept}/${cleanClass}/${cleanSub}/${cleanUnit}/${Date.now()}_${cleanFileName}`;
 
   try {
-    const downloadUrl = await uploadBlobWithProgress(storagePath, uploadFile, { contentType }, onProgress);
-    return { downloadUrl, storagePath };
+    const res = await uploadFileWithStorageOrInlineFallback(storagePath, uploadFile, { contentType }, onProgress);
+    return { downloadUrl: res.downloadUrl, storagePath: res.storedInCloud ? storagePath : '' };
   } catch (storageError: any) {
     console.error('[Storage] Unit study note upload failed:', storageError);
     throw new Error(`Failed to upload study note to Firebase Storage: ${storageError?.message || 'Storage upload error'}`);
@@ -185,10 +223,10 @@ export async function uploadAccreditationDocument(
   const storagePath = `accreditation_evidence/${cleanDept}/${cleanCycle}/${cleanCrit}/${Date.now()}_${cleanFileName}`;
 
   try {
-    const downloadUrl = await uploadBlobWithProgress(storagePath, uploadFile, { contentType }, onProgress);
+    const res = await uploadFileWithStorageOrInlineFallback(storagePath, uploadFile, { contentType }, onProgress);
     return {
-      downloadUrl,
-      storagePath,
+      downloadUrl: res.downloadUrl,
+      storagePath: res.storedInCloud ? storagePath : '',
       fileName: uploadFile.name,
       fileSize: uploadFile.size,
       fileType: contentType
@@ -232,13 +270,13 @@ export async function uploadSyllabusImage(
   const cleanFileName = uploadFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
   const storagePath = `syllabus_images/${cleanSub}/${Date.now()}_${cleanFileName}`;
 
-  const downloadUrl = await uploadBlobWithProgress(
+  const res = await uploadFileWithStorageOrInlineFallback(
     storagePath,
     uploadFile,
     { contentType: canonicalType },
     onProgress
   );
-  return { downloadUrl, storagePath };
+  return { downloadUrl: res.downloadUrl, storagePath: res.storedInCloud ? storagePath : '' };
 }
 
 /**
@@ -269,7 +307,8 @@ export async function uploadComplaintEvidence(
   const storagePath = `complaint_evidence/${studentUid.trim()}/${Date.now()}_${safeName}`;
 
   try {
-    return await uploadBlobWithProgress(storagePath, uploadFile, { contentType }, onProgress);
+    const res = await uploadFileWithStorageOrInlineFallback(storagePath, uploadFile, { contentType }, onProgress);
+    return res.downloadUrl;
   } catch (storageError: any) {
     console.error('[Storage] Complaint evidence upload failed:', storageError);
     throw new Error(
@@ -307,7 +346,8 @@ export async function uploadLeaveDocument(
   const storagePath = `leave_documents/${studentUid.trim()}/${Date.now()}_${safeName}`;
 
   try {
-    return await uploadBlobWithProgress(storagePath, uploadFile, { contentType }, onProgress);
+    const res = await uploadFileWithStorageOrInlineFallback(storagePath, uploadFile, { contentType }, onProgress);
+    return res.downloadUrl;
   } catch (storageError: any) {
     console.error('[Storage] Leave document upload failed:', storageError);
     throw new Error(

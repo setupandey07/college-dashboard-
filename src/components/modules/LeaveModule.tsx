@@ -31,6 +31,7 @@ import {
   validateLeaveApplicationInput,
 } from '../../lib/leaveValidation';
 import { handlePhoneKeyDown, normalizePrefillPhone, sanitizePhoneInput } from '../../lib/phoneValidation';
+import { openStoredDocumentUrl } from '../../lib/imageCompression';
 import { ACADEMIC_SECTIONS, normalizeValidAcademicSection } from '../../lib/academicConstants';
 import {
   calculateInclusiveLeaveDays,
@@ -954,6 +955,12 @@ export const LeaveModule: React.FC<SearchSeedProps> = ({
                           href={item.documentUrl}
                           target="_blank"
                           rel="noopener noreferrer"
+                          onClick={(e) => {
+                            if (item.documentUrl?.startsWith('data:')) {
+                              e.preventDefault();
+                              openStoredDocumentUrl(item.documentUrl);
+                            }
+                          }}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-50 border border-slate-200 text-[#14382C] hover:border-emerald-400 hover:bg-emerald-50/40 transition-colors"
                         >
                           <ExternalLink className="w-3.5 h-3.5 text-emerald-700" />

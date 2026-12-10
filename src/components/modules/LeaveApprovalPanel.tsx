@@ -23,6 +23,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { openStoredDocumentUrl } from '../../lib/imageCompression';
 import {
   reviewStudentLeaveRequest,
   subscribeAllLeaveRequests,
@@ -74,7 +75,7 @@ function formatReadableDate(raw?: string): string {
 
 function isProbablyImageUrl(url?: string): boolean {
   if (!url) return false;
-  return /\.(png|jpe?g|webp|gif)(\?|$)/i.test(url);
+  return url.startsWith('data:image/') || /\.(png|jpe?g|webp|gif)(\?|$)/i.test(url);
 }
 
 export const LeaveApprovalPanel: React.FC<SearchSeedProps> = ({
@@ -630,6 +631,12 @@ export const LeaveApprovalPanel: React.FC<SearchSeedProps> = ({
                       href={reviewingLeave.documentUrl}
                       target="_blank"
                       rel="noopener noreferrer"
+                      onClick={(e) => {
+                        if (reviewingLeave.documentUrl?.startsWith('data:')) {
+                          e.preventDefault();
+                          openStoredDocumentUrl(reviewingLeave.documentUrl);
+                        }
+                      }}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold bg-[#14382C] text-white hover:bg-[#1B4D3D]"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
@@ -641,6 +648,12 @@ export const LeaveApprovalPanel: React.FC<SearchSeedProps> = ({
                       href={reviewingLeave.documentUrl}
                       target="_blank"
                       rel="noopener noreferrer"
+                      onClick={(e) => {
+                        if (reviewingLeave.documentUrl?.startsWith('data:')) {
+                          e.preventDefault();
+                          openStoredDocumentUrl(reviewingLeave.documentUrl);
+                        }
+                      }}
                       className="block"
                     >
                       <img

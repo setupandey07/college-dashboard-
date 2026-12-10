@@ -55,6 +55,8 @@ try {
 export const db = dbInstance;
 export const auth = getAuth(app);
 export const storage = getStorage(app);
+storage.maxUploadRetryTime = 10_000;
+storage.maxOperationRetryTime = 10_000;
 
 export async function checkFirestoreAccess(): Promise<{ ok: boolean; permissionDenied: boolean }> {
   try {

@@ -4,6 +4,7 @@ import {
   compressImageForUpload,
   computeScaledDimensions,
   DEFAULT_MIN_COMPRESS_BYTES,
+  isStorageFallbackError,
   shouldCompressImageFile
 } from './imageCompression';
 
@@ -42,4 +43,11 @@ test('compressImageForUpload passes PDFs, small files, and non-browser environme
   const largeImg = new File([new Uint8Array(300 * 1024)], 'photo.png', { type: 'image/png' });
   const outFallback = await compressImageForUpload(largeImg);
   assert.equal(outFallback, largeImg);
+});
+
+test('isStorageFallbackError identifies unprovisioned bucket and retry failures safely', () => {
+  assert.equal(isStorageFallbackError({ code: 'storage/unknown', message: 'HTTP 404' }), true);
+  assert.equal(isStorageFallbackError({ code: 'storage/bucket-not-found' }), true);
+  assert.equal(isStorageFallbackError({ code: 'storage/retry-limit-exceeded' }), true);
+  assert.equal(isStorageFallbackError({ code: 'storage/unauthorized', message: 'Missing permission' }), false);
 });
