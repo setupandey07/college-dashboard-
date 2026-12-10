@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -121,6 +121,7 @@ export const CaretakerOutingPanel: React.FC<CaretakerOutingPanelProps> = ({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [filterTab, setFilterTab] = useState<OutingFilterTab>(initialFilter);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
 
   // Review drawer/modal state
   const [reviewingOuting, setReviewingOuting] = useState<OutingRequest | null>(null);
@@ -188,7 +189,7 @@ export const CaretakerOutingPanel: React.FC<CaretakerOutingPanelProps> = ({
   }, [outings]);
 
   const filteredOutings = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     return outings.filter((item) => {
       if (filterTab !== 'all' && item.status !== filterTab) return false;
       if (!q) return true;
@@ -199,7 +200,7 @@ export const CaretakerOutingPanel: React.FC<CaretakerOutingPanelProps> = ({
         item.destinationCity.toLowerCase().includes(q)
       );
     });
-  }, [outings, filterTab, searchQuery]);
+  }, [outings, filterTab, deferredSearchQuery]);
 
   const openReviewModal = (outing: OutingRequest) => {
     setReviewingOuting(outing);
@@ -248,28 +249,53 @@ export const CaretakerOutingPanel: React.FC<CaretakerOutingPanelProps> = ({
       return;
     }
 
+    const targetOuting = reviewingOuting;
+    const prevSnapshot = outings;
+    const passCode = generateOutingPassCode();
+    const verifiedAt = new Date().toISOString();
+
+    // Optimistic UI update + immediate modal close
+    setOutings((prev) =>
+      prev.map((item) =>
+        item.id === targetOuting.id
+          ? {
+              ...item,
+              status: 'approved',
+              passCode,
+              caretakerUid,
+              caretakerName: currentUser?.name || 'Hostel Caretaker',
+              caretakerSignatureDataUrl: signatureDataUrl,
+              caretakerRemarks: caretakerRemarks.trim(),
+              parentVerifiedByCaretaker: true,
+              verifiedAt,
+              updatedAt: verifiedAt
+            }
+          : item
+      )
+    );
+    setReviewingOuting(null);
+    setActionSuccess(`Gate pass ${passCode} approved and signed for ${targetOuting.studentName}.`);
+
     setIsProcessing(true);
     try {
-      const passCode = generateOutingPassCode();
-      const verifiedAt = new Date().toISOString();
-      await approveOutingRequest(reviewingOuting.id, {
-        passCode,
-        caretakerUid,
-        caretakerName: currentUser?.name || 'Hostel Caretaker',
-        caretakerSignatureDataUrl: signatureDataUrl,
-        caretakerRemarks: caretakerRemarks.trim(),
-        parentVerifiedByCaretaker: true,
-        verifiedAt,
-      });
-
-      if (saveSignatureForFuture && !usingSavedSignature) {
-        await persistSavedSignature(signatureDataUrl);
-      }
-
-      setReviewingOuting(null);
-      setActionSuccess(`Gate pass ${passCode} approved and signed for ${reviewingOuting.studentName}.`);
+      await Promise.all([
+        approveOutingRequest(targetOuting.id, {
+          passCode,
+          caretakerUid,
+          caretakerName: currentUser?.name || 'Hostel Caretaker',
+          caretakerSignatureDataUrl: signatureDataUrl,
+          caretakerRemarks: caretakerRemarks.trim(),
+          parentVerifiedByCaretaker: true,
+          verifiedAt,
+        }),
+        saveSignatureForFuture && !usingSavedSignature
+          ? persistSavedSignature(signatureDataUrl)
+          : Promise.resolve()
+      ]);
     } catch (err: any) {
-      setActionError(err?.message || 'Failed to approve and sign outing request.');
+      setOutings(prevSnapshot);
+      setActionSuccess(null);
+      setActionError(err?.message || 'Failed to approve and sign outing request. Changes were rolled back.');
     } finally {
       setIsProcessing(false);
     }
@@ -291,19 +317,40 @@ export const CaretakerOutingPanel: React.FC<CaretakerOutingPanelProps> = ({
       return;
     }
 
+    const targetOuting = reviewingOuting;
+    const prevSnapshot = outings;
+    const nowIso = new Date().toISOString();
+
+    setOutings((prev) =>
+      prev.map((item) =>
+        item.id === targetOuting.id
+          ? {
+              ...item,
+              status: 'rejected',
+              caretakerUid,
+              caretakerName: currentUser?.name || 'Hostel Caretaker',
+              caretakerRemarks: caretakerRemarks.trim(),
+              parentVerifiedByCaretaker: parentVerified,
+              updatedAt: nowIso
+            }
+          : item
+      )
+    );
+    setReviewingOuting(null);
+    setActionSuccess(`Outing request for ${targetOuting.studentName} marked as rejected.`);
+
     setIsProcessing(true);
     try {
-      await rejectOutingRequest(reviewingOuting.id, {
+      await rejectOutingRequest(targetOuting.id, {
         caretakerUid,
         caretakerName: currentUser?.name || 'Hostel Caretaker',
         caretakerRemarks: caretakerRemarks.trim(),
         parentVerifiedByCaretaker: parentVerified,
       });
-
-      setReviewingOuting(null);
-      setActionSuccess(`Outing request for ${reviewingOuting.studentName} marked as rejected.`);
     } catch (err: any) {
-      setActionError(err?.message || 'Failed to reject outing request.');
+      setOutings(prevSnapshot);
+      setActionSuccess(null);
+      setActionError(err?.message || 'Failed to reject outing request. Changes were rolled back.');
     } finally {
       setIsProcessing(false);
     }
@@ -693,6 +740,8 @@ export const CaretakerOutingPanel: React.FC<CaretakerOutingPanelProps> = ({
                         <img
                           src={savedSignature}
                           alt="Saved Caretaker Signature"
+                          loading="lazy"
+                          decoding="async"
                           className="max-h-10 object-contain"
                         />
                       </div>

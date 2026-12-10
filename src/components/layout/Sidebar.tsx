@@ -32,6 +32,7 @@ import { useAcademicData } from '../../context/AcademicDataContext';
 import { UserRole } from '../../types';
 import { SidebarCampusLineArt } from '../common/AcademicIllustrations';
 import { getUnreadCircularsCount } from '../../lib/announcementUtils';
+import { prefetchRouteChunk } from '../../lib/routePrefetch';
 
 export type NavTab =
   | 'dashboard'
@@ -339,6 +340,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               return (
                 <button
                   key={item.id}
+                  onMouseEnter={() => prefetchRouteChunk(item.id, currentRole)}
+                  onFocus={() => prefetchRouteChunk(item.id, currentRole)}
                   onClick={() => {
                     onSelectTab(item.id);
                     onCloseMobile();
@@ -390,6 +393,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   return (
                     <button
                       key={item.id}
+                      onMouseEnter={() => prefetchRouteChunk(item.id, currentRole)}
+                      onFocus={() => prefetchRouteChunk(item.id, currentRole)}
                       onClick={() => {
                         onSelectTab(item.id);
                         onCloseMobile();

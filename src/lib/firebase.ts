@@ -1,6 +1,18 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
-import { getFirestore, doc, getDocFromServer, collection, query, limit, getDocsFromServer } from 'firebase/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  Firestore,
+  doc,
+  getDocFromServer,
+  collection,
+  query,
+  limit,
+  getDocsFromServer
+} from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import configFile from '../../firebase-applet-config.json';
 
@@ -22,8 +34,25 @@ if (!firebaseConfig.apiKey || !firebaseConfig.projectId) {
 
 const app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
 
-// CRITICAL: Pass databaseId for non-default or custom databases
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+// Initialize Firestore with multi-tab IndexedDB persistence for sub-50ms warm reads,
+// falling back gracefully to getFirestore during Vite HMR or non-browser test runs.
+let dbInstance: Firestore;
+try {
+  dbInstance = initializeFirestore(
+    app,
+    {
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager()
+      })
+    },
+    firebaseConfig.firestoreDatabaseId
+  );
+} catch {
+  dbInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+}
+
+// CRITICAL: Export db configured for the target databaseId
+export const db = dbInstance;
 export const auth = getAuth(app);
 export const storage = getStorage(app);
 

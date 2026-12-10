@@ -320,31 +320,49 @@ export const GateScannerPanel: React.FC = () => {
       return;
     }
 
+    const targetOuting = scannedOuting;
+    const prevActive = checkedOutOutings;
+    const nowIso = new Date().toISOString();
+    const remarksText = gateRemarks.trim() || undefined;
+    const optimisticOuting: OutingRequest = {
+      ...targetOuting,
+      gateStatus: action === 'check_out' ? 'checked_out' : 'checked_in',
+      ...(action === 'check_out'
+        ? { checkedOutAt: nowIso, checkedOutByUid: guardUid, checkedOutByName: guardName }
+        : { checkedInAt: nowIso, checkedInByUid: guardUid, checkedInByName: guardName }),
+      ...(remarksText ? { gateRemarks: remarksText } : {})
+    };
+
+    // Optimistic UI update immediately on click
+    setScannedOuting(optimisticOuting);
+    setCheckedOutOutings((prev) =>
+      action === 'check_out'
+        ? [optimisticOuting, ...prev.filter((o) => o.id !== targetOuting.id)]
+        : prev.filter((o) => o.id !== targetOuting.id)
+    );
+    setGateRemarks('');
+    setActionBanner({
+      type: 'success',
+      message:
+        action === 'check_out'
+          ? `Main Gate Check-Out recorded for ${targetOuting.studentName} (${targetOuting.usn}).`
+          : `Return Check-In recorded for ${targetOuting.studentName} (${targetOuting.usn}).`,
+    });
+
     setIsRecording(true);
     try {
       await recordGatePassMovement(
-        scannedOuting.id,
+        targetOuting.id,
         action,
         { uid: guardUid, name: guardName },
-        gateRemarks.trim() || undefined
+        remarksText
       );
-      const code = scannedOuting.passCode || codeInput;
-      const refreshed = code ? await findOutingByGatePassCode(code) : null;
-      if (refreshed) {
-        setScannedOuting(refreshed);
-      }
-      setGateRemarks('');
-      setActionBanner({
-        type: 'success',
-        message:
-          action === 'check_out'
-            ? `Main Gate Check-Out recorded for ${scannedOuting.studentName} (${scannedOuting.usn}).`
-            : `Return Check-In recorded for ${scannedOuting.studentName} (${scannedOuting.usn}).`,
-      });
     } catch (err: any) {
+      setScannedOuting(targetOuting);
+      setCheckedOutOutings(prevActive);
       setActionBanner({
         type: 'error',
-        message: err?.message || 'Failed to record Main Gate movement.',
+        message: err?.message || 'Failed to record Main Gate movement. Reverted.',
       });
     } finally {
       setIsRecording(false);
@@ -361,6 +379,25 @@ export const GateScannerPanel: React.FC = () => {
       return;
     }
 
+    const prevActive = checkedOutOutings;
+    const prevScanned = scannedOuting;
+    const nowIso = new Date().toISOString();
+
+    setCheckedOutOutings((prev) => prev.filter((o) => o.id !== outing.id));
+    if (scannedOuting?.id === outing.id) {
+      setScannedOuting({
+        ...scannedOuting,
+        gateStatus: 'checked_in',
+        checkedInAt: nowIso,
+        checkedInByUid: guardUid,
+        checkedInByName: guardName
+      });
+    }
+    setActionBanner({
+      type: 'success',
+      message: `Return Check-In recorded for ${outing.studentName} (${outing.usn}).`,
+    });
+
     setQuickCheckingInId(outing.id);
     try {
       await recordGatePassMovement(
@@ -369,18 +406,12 @@ export const GateScannerPanel: React.FC = () => {
         { uid: guardUid, name: guardName },
         'Quick check-in from Main Gate Active Out-of-Campus list'
       );
-      if (scannedOuting?.id === outing.id) {
-        const refreshed = outing.passCode ? await findOutingByGatePassCode(outing.passCode) : null;
-        if (refreshed) setScannedOuting(refreshed);
-      }
-      setActionBanner({
-        type: 'success',
-        message: `Return Check-In recorded for ${outing.studentName} (${outing.usn}).`,
-      });
     } catch (err: any) {
+      setCheckedOutOutings(prevActive);
+      setScannedOuting(prevScanned);
       setActionBanner({
         type: 'error',
-        message: err?.message || 'Failed to record return check-in.',
+        message: err?.message || 'Failed to record return check-in. Reverted.',
       });
     } finally {
       setQuickCheckingInId(null);

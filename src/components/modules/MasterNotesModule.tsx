@@ -325,9 +325,9 @@ export const MasterNotesModule: React.FC = () => {
   };
 
   const handleDeleteNote = async (noteId: string) => {
+    setDeleteConfirmNoteId(null);
     try {
       await deleteNote(noteId);
-      setDeleteConfirmNoteId(null);
       showNotification('success', 'Material removed from repository.');
     } catch (err: any) {
       showNotification('error', err?.message || 'Failed to delete material.');

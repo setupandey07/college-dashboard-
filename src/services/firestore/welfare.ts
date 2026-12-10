@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -179,7 +180,7 @@ export function subscribeStudentWelfareProposals(
   }
 
   try {
-    const q = query(collection(db, COLLECTION), where('submittedByUid', '==', uid));
+    const q = query(collection(db, COLLECTION), where('submittedByUid', '==', uid), limit(100));
     return onSnapshot(
       q,
       (snapshot) => {
@@ -206,7 +207,7 @@ export function subscribeAllWelfareProposals(
   onError?: (err: Error) => void
 ): Unsubscribe {
   try {
-    const q = query(collection(db, COLLECTION));
+    const q = query(collection(db, COLLECTION), limit(200));
     return onSnapshot(
       q,
       (snapshot) => {
@@ -239,7 +240,8 @@ export function subscribeBookedVenueProposals(
   try {
     const q = query(
       collection(db, COLLECTION),
-      where('status', 'in', ['approved', 'under_review'])
+      where('status', 'in', ['approved', 'under_review']),
+      limit(150)
     );
     return onSnapshot(
       q,

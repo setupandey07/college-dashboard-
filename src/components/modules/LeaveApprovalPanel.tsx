@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -99,6 +99,7 @@ export const LeaveApprovalPanel: React.FC = () => {
   const [statusTab, setStatusTab] = useState<FilterStatusTab>('all');
   const [categoryFilter, setCategoryFilter] = useState<FilterCategory>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
 
   // Modal state
   const [reviewingLeave, setReviewingLeave] = useState<StudentLeaveRequest | null>(null);
@@ -178,7 +179,7 @@ export const LeaveApprovalPanel: React.FC = () => {
   }, [leaves]);
 
   const filteredLeaves = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     return leaves.filter((item) => {
       if (statusTab !== 'all' && item.status !== statusTab) return false;
       if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
@@ -192,7 +193,7 @@ export const LeaveApprovalPanel: React.FC = () => {
         item.affectedCourseCodes.some((c) => c.toLowerCase().includes(q))
       );
     });
-  }, [leaves, statusTab, categoryFilter, searchQuery]);
+  }, [leaves, statusTab, categoryFilter, deferredSearchQuery]);
 
   const openReviewModal = (item: StudentLeaveRequest) => {
     setReviewingLeave(item);
@@ -225,9 +226,38 @@ export const LeaveApprovalPanel: React.FC = () => {
       return;
     }
 
+    const targetLeave = reviewingLeave;
+    const prevSnapshot = leaves;
+    const code = targetLeave.leaveCode || targetLeave.id;
+    const nowIso = new Date().toISOString();
+
+    // Optimistic UI update + immediate modal close
+    setLeaves((prev) =>
+      prev.map((item) =>
+        item.id === targetLeave.id
+          ? {
+              ...item,
+              status: nextStatus,
+              reviewedAt: nowIso,
+              updatedAt: nowIso,
+              ...(nextStatus === 'approved' ? { attendanceSynced: true, finalRemarks: remarksInput.trim() } : {}),
+              ...(nextStatus === 'faculty_recommended' ? { facultyRemarks: remarksInput.trim() } : {})
+            }
+          : item
+      )
+    );
+    setReviewingLeave(null);
+    setActionSuccess(
+      nextStatus === 'approved'
+        ? `Leave ${code} approved and synced for ${targetLeave.studentName}.`
+        : nextStatus === 'faculty_recommended'
+        ? `Leave ${code} recommended to HOD for final approval.`
+        : `Leave ${code} marked as rejected.`
+    );
+
     setIsProcessing(true);
     try {
-      await reviewStudentLeaveRequest(reviewingLeave.id, {
+      await reviewStudentLeaveRequest(targetLeave.id, {
         status: nextStatus,
         reviewerUid,
         reviewerName: currentUser?.name || 'Academic Reviewer',
@@ -235,18 +265,10 @@ export const LeaveApprovalPanel: React.FC = () => {
         remarks: remarksInput.trim(),
         ...(nextStatus === 'approved' ? { attendanceSynced: true } : {}),
       });
-
-      const code = reviewingLeave.leaveCode || reviewingLeave.id;
-      setReviewingLeave(null);
-      setActionSuccess(
-        nextStatus === 'approved'
-          ? `Leave ${code} approved and synced for ${reviewingLeave.studentName}.`
-          : nextStatus === 'faculty_recommended'
-          ? `Leave ${code} recommended to HOD for final approval.`
-          : `Leave ${code} marked as rejected.`
-      );
     } catch (err: any) {
-      setActionError(err?.message || 'Unable to update leave review status.');
+      setLeaves(prevSnapshot);
+      setActionSuccess(null);
+      setActionError(err?.message || 'Unable to update leave review status. Changes were rolled back.');
     } finally {
       setIsProcessing(false);
     }
@@ -612,6 +634,8 @@ export const LeaveApprovalPanel: React.FC = () => {
                       <img
                         src={reviewingLeave.documentUrl}
                         alt="Uploaded leave proof preview"
+                        loading="lazy"
+                        decoding="async"
                         className="max-h-48 rounded-lg object-contain border border-slate-200 bg-white mx-auto"
                       />
                     </a>

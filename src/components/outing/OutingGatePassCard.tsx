@@ -276,6 +276,8 @@ export const OutingGatePassCard: React.FC<OutingGatePassCardProps> = ({ outing, 
                   <img
                     src={outing.studentPhotoUrl}
                     alt={outing.studentName}
+                    loading="lazy"
+                    decoding="async"
                     onError={() => setPhotoLoadError(true)}
                     className="w-full h-full object-cover"
                   />
@@ -481,6 +483,8 @@ export const OutingGatePassCard: React.FC<OutingGatePassCardProps> = ({ outing, 
                   <img
                     src={outing.caretakerSignatureDataUrl}
                     alt="Caretaker Digital Signature"
+                    loading="lazy"
+                    decoding="async"
                     className="max-h-12 object-contain"
                   />
                 ) : (

@@ -1,23 +1,90 @@
 import {
   ref,
   uploadString,
-  uploadBytes,
+  uploadBytesResumable,
   getDownloadURL,
-  deleteObject
+  deleteObject,
+  UploadMetadata
 } from 'firebase/storage';
 import { storage } from '../lib/firebase';
+import { compressImageForUpload, ImageCompressionOptions } from '../lib/imageCompression';
 
 export { storage };
 
+const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
+
+export type UploadProgressCallback = (percent: number) => void;
+
+async function uploadBlobWithProgress(
+  storagePath: string,
+  file: Blob,
+  metadata: UploadMetadata,
+  onProgress?: UploadProgressCallback
+): Promise<string> {
+  const storageRef = ref(storage, storagePath);
+  const mergedMetadata: UploadMetadata = {
+    cacheControl: IMMUTABLE_CACHE_CONTROL,
+    ...metadata
+  };
+
+  return await new Promise<string>((resolve, reject) => {
+    const task = uploadBytesResumable(storageRef, file, mergedMetadata);
+    task.on(
+      'state_changed',
+      (snapshot) => {
+        if (onProgress && snapshot.totalBytes > 0) {
+          const pct = Math.min(100, Math.max(0, Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100)));
+          onProgress(pct);
+        }
+      },
+      (error) => reject(error),
+      async () => {
+        try {
+          if (onProgress) onProgress(100);
+          const url = await getDownloadURL(task.snapshot.ref);
+          resolve(url);
+        } catch (err) {
+          reject(err);
+        }
+      }
+    );
+  });
+}
+
+async function prepareCompressedUploadFile(
+  file: File,
+  compressionOptions?: ImageCompressionOptions
+): Promise<{ uploadFile: File; contentType: string }> {
+  const uploadFile = await compressImageForUpload(file, compressionOptions);
+  const contentType = (uploadFile.type || file.type || 'application/octet-stream').toLowerCase();
+  return { uploadFile, contentType };
+}
+
+/**
+ * Deletes an object from Firebase Storage cleanly without throwing if already missing.
+ */
+export async function deleteStorageObjectSafe(storagePath?: string): Promise<void> {
+  if (!storagePath) return;
+  try {
+    const storageRef = ref(storage, storagePath);
+    await deleteObject(storageRef);
+  } catch (err: any) {
+    if (err?.code === 'storage/object-not-found') {
+      return;
+    }
+    console.warn('[Storage] File delete notice (may have already been deleted):', err);
+  }
+}
+
 /**
  * Uploads attendance session class photo evidence to Firebase Storage.
- * Throws a clear Error if upload fails to prevent saving massive Base64 Data URLs into Firestore.
+ * Compresses raster File inputs before upload and attaches long-lived immutable cache headers.
  */
 export async function uploadAttendancePhoto(
   photoData: string | File,
-  sessionId: string
+  sessionId: string,
+  onProgress?: UploadProgressCallback
 ): Promise<string> {
-  // If photoData is already a remote URL (e.g., viewing or editing an existing saved session), preserve it as-is
   if (typeof photoData === 'string' && (photoData.startsWith('http://') || photoData.startsWith('https://'))) {
     return photoData;
   }
@@ -26,20 +93,22 @@ export async function uploadAttendancePhoto(
   const path = `attendance_evidence/${cleanSessionId}_${Date.now()}.jpg`;
 
   try {
-    const storageRef = ref(storage, path);
-
     if (typeof photoData === 'string') {
+      const storageRef = ref(storage, path);
+      const metadata: UploadMetadata = { cacheControl: IMMUTABLE_CACHE_CONTROL };
       if (photoData.startsWith('data:')) {
-        await uploadString(storageRef, photoData, 'data_url');
+        await uploadString(storageRef, photoData, 'data_url', metadata);
       } else {
-        await uploadString(storageRef, photoData);
+        await uploadString(storageRef, photoData, undefined, metadata);
       }
-    } else {
-      await uploadBytes(storageRef, photoData);
+      if (onProgress) onProgress(100);
+      return await getDownloadURL(storageRef);
     }
 
-    const downloadUrl = await getDownloadURL(storageRef);
-    return downloadUrl;
+    const { uploadFile, contentType } = await prepareCompressedUploadFile(photoData, {
+      outputMimeType: 'image/jpeg'
+    });
+    return await uploadBlobWithProgress(path, uploadFile, { contentType }, onProgress);
   } catch (storageError: any) {
     console.error('[Storage] Attendance photo upload failed:', storageError);
     throw new Error(`Failed to upload attendance photo to Firebase Storage: ${storageError?.message || 'Storage error'}`);
@@ -47,8 +116,7 @@ export async function uploadAttendancePhoto(
 }
 
 /**
- * Uploads a Unit study note document to Firebase Storage.
- * Returns valid download URL and storagePath for deletion.
+ * Uploads a Unit study note document to Firebase Storage with resumable progress & image compression.
  */
 export async function uploadUnitNoteFile(
   file: File,
@@ -57,25 +125,25 @@ export async function uploadUnitNoteFile(
     classroomId?: string;
     subjectId?: string;
     unitId?: string;
-  }
+  },
+  onProgress?: UploadProgressCallback
 ): Promise<{ downloadUrl: string; storagePath: string }> {
   const maxSizeBytes = 25 * 1024 * 1024;
   if (file.size > maxSizeBytes) {
     throw new Error(`File size (${(file.size / (1024 * 1024)).toFixed(1)}MB) exceeds maximum permitted limit of 25MB.`);
   }
 
+  const { uploadFile, contentType } = await prepareCompressedUploadFile(file);
   const cleanDept = (metadata.departmentId || 'dept').replace(/[^a-zA-Z0-9_-]/g, '_');
   const cleanClass = (metadata.classroomId || 'classroom').replace(/[^a-zA-Z0-9_-]/g, '_');
   const cleanSub = (metadata.subjectId || 'subject').replace(/[^a-zA-Z0-9_-]/g, '_');
   const cleanUnit = (metadata.unitId || 'unit').replace(/[^a-zA-Z0-9_-]/g, '_');
-  const cleanFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const cleanFileName = uploadFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
 
   const storagePath = `unit_notes/${cleanDept}/${cleanClass}/${cleanSub}/${cleanUnit}/${Date.now()}_${cleanFileName}`;
 
   try {
-    const storageRef = ref(storage, storagePath);
-    await uploadBytes(storageRef, file);
-    const downloadUrl = await getDownloadURL(storageRef);
+    const downloadUrl = await uploadBlobWithProgress(storagePath, uploadFile, { contentType }, onProgress);
     return { downloadUrl, storagePath };
   } catch (storageError: any) {
     console.error('[Storage] Unit study note upload failed:', storageError);
@@ -84,21 +152,14 @@ export async function uploadUnitNoteFile(
 }
 
 /**
- * Deletes a Unit study note document from Firebase Storage
+ * Deletes a Unit study note document from Firebase Storage.
  */
 export async function deleteUnitNoteFile(storagePath?: string): Promise<void> {
-  if (!storagePath) return;
-  try {
-    const storageRef = ref(storage, storagePath);
-    await deleteObject(storageRef);
-  } catch (err) {
-    console.warn('[Storage] File delete notice (may have already been deleted):', err);
-  }
+  await deleteStorageObjectSafe(storagePath);
 }
 
 /**
- * Uploads an accreditation or audit evidence document to Firebase Storage
- * with validation on file size.
+ * Uploads an accreditation or audit evidence document to Firebase Storage with compression & progress.
  */
 export async function uploadAccreditationDocument(
   file: File,
@@ -107,30 +168,30 @@ export async function uploadAccreditationDocument(
     criterionId?: string;
     auditId?: string;
     department?: string;
-  }
+  },
+  onProgress?: UploadProgressCallback
 ): Promise<{ downloadUrl: string; storagePath: string; fileName: string; fileSize: number; fileType: string }> {
   const maxSizeBytes = 25 * 1024 * 1024;
   if (file.size > maxSizeBytes) {
     throw new Error(`File size (${(file.size / (1024 * 1024)).toFixed(1)}MB) exceeds maximum permitted limit of 25MB.`);
   }
 
+  const { uploadFile, contentType } = await prepareCompressedUploadFile(file);
   const cleanDept = (metadata.department || 'general').replace(/[^a-zA-Z0-9_-]/g, '_');
   const cleanCycle = (metadata.cycleId || 'cycle').replace(/[^a-zA-Z0-9_-]/g, '_');
   const cleanCrit = (metadata.criterionId || metadata.auditId || 'evidence').replace(/[^a-zA-Z0-9_-]/g, '_');
-  const cleanFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const cleanFileName = uploadFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
 
   const storagePath = `accreditation_evidence/${cleanDept}/${cleanCycle}/${cleanCrit}/${Date.now()}_${cleanFileName}`;
 
   try {
-    const storageRef = ref(storage, storagePath);
-    await uploadBytes(storageRef, file);
-    const downloadUrl = await getDownloadURL(storageRef);
+    const downloadUrl = await uploadBlobWithProgress(storagePath, uploadFile, { contentType }, onProgress);
     return {
       downloadUrl,
       storagePath,
-      fileName: file.name,
-      fileSize: file.size,
-      fileType: file.type || 'application/octet-stream'
+      fileName: uploadFile.name,
+      fileSize: uploadFile.size,
+      fileType: contentType
     };
   } catch (storageError: any) {
     console.error('[Storage] Accreditation document upload failed:', storageError);
@@ -139,21 +200,17 @@ export async function uploadAccreditationDocument(
 }
 
 export async function deleteAccreditationDocument(storagePath?: string): Promise<void> {
-  if (!storagePath) return;
-  try {
-    const storageRef = ref(storage, storagePath);
-    await deleteObject(storageRef);
-  } catch (err) {
-    console.warn('[Storage] Accreditation document delete notice:', err);
-  }
+  await deleteStorageObjectSafe(storagePath);
 }
 
 /**
  * Uploads an authorized teacher's syllabus source image (JPG/JPEG/PNG) to Firebase Storage.
+ * Compresses large camera/scan images to JPEG so storage.rules `image/(jpeg|png)` always succeeds.
  */
 export async function uploadSyllabusImage(
   file: File,
-  subjectId: string
+  subjectId: string,
+  onProgress?: UploadProgressCallback
 ): Promise<{ downloadUrl: string; storagePath: string }> {
   const maxSizeBytes = 10 * 1024 * 1024;
   if (file.size > maxSizeBytes) {
@@ -166,13 +223,21 @@ export async function uploadSyllabusImage(
     throw new Error('Unsupported format. Only JPG, JPEG, and PNG images are allowed.');
   }
 
+  const { uploadFile, contentType } = await prepareCompressedUploadFile(file, {
+    outputMimeType: 'image/jpeg'
+  });
+  const canonicalType = contentType === 'image/png' ? 'image/png' : 'image/jpeg';
+
   const cleanSub = subjectId.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const cleanFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const cleanFileName = uploadFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
   const storagePath = `syllabus_images/${cleanSub}/${Date.now()}_${cleanFileName}`;
 
-  const storageRef = ref(storage, storagePath);
-  await uploadBytes(storageRef, file);
-  const downloadUrl = await getDownloadURL(storageRef);
+  const downloadUrl = await uploadBlobWithProgress(
+    storagePath,
+    uploadFile,
+    { contentType: canonicalType },
+    onProgress
+  );
   return { downloadUrl, storagePath };
 }
 
@@ -180,14 +245,13 @@ export async function uploadSyllabusImage(
  * Uploads optional complaint evidence photo for a student (< 5 MB, image/*).
  * Enforces exact path matching storage.rules: complaint_evidence/{studentUid}/{timestamp}_{safeName}.
  */
-export async function uploadComplaintEvidence(studentUid: string, file: File): Promise<string> {
+export async function uploadComplaintEvidence(
+  studentUid: string,
+  file: File,
+  onProgress?: UploadProgressCallback
+): Promise<string> {
   if (!studentUid || !studentUid.trim()) {
     throw new Error('Authenticated student UID is required to upload complaint evidence.');
-  }
-
-  const maxSizeBytes = 5 * 1024 * 1024; // Strictly < 5 MB matching storage.rules
-  if (file.size >= maxSizeBytes) {
-    throw new Error('Evidence photo must be smaller than 5 MB.');
   }
 
   const mime = (file.type || '').toLowerCase();
@@ -195,13 +259,17 @@ export async function uploadComplaintEvidence(studentUid: string, file: File): P
     throw new Error('Unsupported evidence format. Please select an image file.');
   }
 
-  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_') || 'evidence.jpg';
+  const { uploadFile, contentType } = await prepareCompressedUploadFile(file);
+  const maxSizeBytes = 5 * 1024 * 1024; // Strictly < 5 MB matching storage.rules
+  if (uploadFile.size >= maxSizeBytes) {
+    throw new Error('Evidence photo must be smaller than 5 MB.');
+  }
+
+  const safeName = uploadFile.name.replace(/[^a-zA-Z0-9._-]/g, '_') || 'evidence.jpg';
   const storagePath = `complaint_evidence/${studentUid.trim()}/${Date.now()}_${safeName}`;
 
   try {
-    const storageRef = ref(storage, storagePath);
-    await uploadBytes(storageRef, file, { contentType: mime });
-    return await getDownloadURL(storageRef);
+    return await uploadBlobWithProgress(storagePath, uploadFile, { contentType }, onProgress);
   } catch (storageError: any) {
     console.error('[Storage] Complaint evidence upload failed:', storageError);
     throw new Error(
@@ -214,14 +282,13 @@ export async function uploadComplaintEvidence(studentUid: string, file: File): P
  * Uploads supporting medical certificate or OD authorization letter (< 5 MB, image/* or application/pdf).
  * Enforces exact path matching storage.rules: leave_documents/{studentUid}/{timestamp}_{safeName}.
  */
-export async function uploadLeaveDocument(studentUid: string, file: File): Promise<string> {
+export async function uploadLeaveDocument(
+  studentUid: string,
+  file: File,
+  onProgress?: UploadProgressCallback
+): Promise<string> {
   if (!studentUid || !studentUid.trim()) {
     throw new Error('Authenticated student UID is required to upload leave documentation.');
-  }
-
-  const maxSizeBytes = 5 * 1024 * 1024; // Strictly < 5 MB matching storage.rules
-  if (file.size >= maxSizeBytes) {
-    throw new Error('Supporting leave proof must be smaller than 5 MB.');
   }
 
   const mime = (file.type || '').toLowerCase();
@@ -230,13 +297,17 @@ export async function uploadLeaveDocument(studentUid: string, file: File): Promi
     throw new Error('Unsupported document format. Only PDF or image files (JPG, PNG, etc.) are accepted.');
   }
 
-  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_') || 'leave_proof.pdf';
+  const { uploadFile, contentType } = await prepareCompressedUploadFile(file);
+  const maxSizeBytes = 5 * 1024 * 1024; // Strictly < 5 MB matching storage.rules
+  if (uploadFile.size >= maxSizeBytes) {
+    throw new Error('Supporting leave proof must be smaller than 5 MB.');
+  }
+
+  const safeName = uploadFile.name.replace(/[^a-zA-Z0-9._-]/g, '_') || 'leave_proof.pdf';
   const storagePath = `leave_documents/${studentUid.trim()}/${Date.now()}_${safeName}`;
 
   try {
-    const storageRef = ref(storage, storagePath);
-    await uploadBytes(storageRef, file, { contentType: mime });
-    return await getDownloadURL(storageRef);
+    return await uploadBlobWithProgress(storagePath, uploadFile, { contentType }, onProgress);
   } catch (storageError: any) {
     console.error('[Storage] Leave document upload failed:', storageError);
     throw new Error(

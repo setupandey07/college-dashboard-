@@ -5,6 +5,8 @@ import {
   setDoc,
   updateDoc,
   deleteDoc,
+  query,
+  limit,
   onSnapshot,
   Unsubscribe,
   serverTimestamp
@@ -21,9 +23,9 @@ export function subscribeAnnouncements(
   onData: (announcements: Announcement[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  const colRef = collection(db, COLLECTION);
+  const q = query(collection(db, COLLECTION), limit(150));
   return onSnapshot(
-    colRef,
+    q,
     (snapshot) => {
       const list = snapshot.docs.map(doc => {
         const data = doc.data();

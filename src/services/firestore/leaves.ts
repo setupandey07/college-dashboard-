@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -255,7 +256,7 @@ export function subscribeStudentLeaveRequests(
   }
 
   try {
-    const q = query(collection(db, COLLECTION), where('studentUid', '==', studentUid));
+    const q = query(collection(db, COLLECTION), where('studentUid', '==', studentUid), limit(100));
     return onSnapshot(
       q,
       (snapshot) => {
@@ -289,7 +290,7 @@ export function subscribeDepartmentLeaveRequests(
   }
 
   try {
-    const q = query(collection(db, COLLECTION), where('departmentCode', '==', normalizedDept));
+    const q = query(collection(db, COLLECTION), where('departmentCode', '==', normalizedDept), limit(150));
     return onSnapshot(
       q,
       (snapshot) => {
@@ -316,7 +317,7 @@ export function subscribeAllLeaveRequests(
   onError?: (err: Error) => void
 ): Unsubscribe {
   try {
-    const q = query(collection(db, COLLECTION));
+    const q = query(collection(db, COLLECTION), limit(200));
     return onSnapshot(
       q,
       (snapshot) => {

@@ -837,14 +837,16 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
       const classroomId = (activeSubject as any).classroomId || matchedSection?.id || `sec-${activeSubject.section || 'A'}`;
       const departmentId = (activeSubject as any).departmentId || (departments.find(d => d.code === activeSubject.departmentCode || d.name === activeSubject.department)?.id) || activeSubject.departmentCode || 'general';
 
-      setUploadProgress(50);
-
-      const { downloadUrl, storagePath } = await uploadUnitNoteFile(selectedNoteFile, {
-        departmentId,
-        classroomId,
-        subjectId: activeSubject.id,
-        unitId: uploadTargetUnit.id
-      });
+      const { downloadUrl, storagePath } = await uploadUnitNoteFile(
+        selectedNoteFile,
+        {
+          departmentId,
+          classroomId,
+          subjectId: activeSubject.id,
+          unitId: uploadTargetUnit.id
+        },
+        (pct) => setUploadProgress(Math.max(10, Math.min(90, Math.round(pct * 0.9))))
+      );
 
       setUploadProgress(85);
 
@@ -957,18 +959,17 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
         unitId: replacingNote.unitId
       });
 
-      if (replacingNote.storagePath) {
-        await deleteUnitNoteFile(replacingNote.storagePath);
-      }
-
-      await updateNote(replacingNote.id, {
-        fileUrl: downloadUrl,
-        storagePath,
-        fileName: replaceFile.name,
-        fileSize: formatFileSize(replaceFile.size),
-        fileType: replaceFile.name.split('.').pop()?.toUpperCase() || 'DOCUMENT',
-        updatedAt: new Date().toISOString()
-      });
+      await Promise.allSettled([
+        updateNote(replacingNote.id, {
+          fileUrl: downloadUrl,
+          storagePath,
+          fileName: replaceFile.name,
+          fileSize: formatFileSize(replaceFile.size),
+          fileType: replaceFile.name.split('.').pop()?.toUpperCase() || 'DOCUMENT',
+          updatedAt: new Date().toISOString()
+        }),
+        replacingNote.storagePath ? deleteUnitNoteFile(replacingNote.storagePath) : Promise.resolve()
+      ]);
 
       showNotification('success', `File for "${replacingNote.title}" replaced successfully.`);
       setIsReplaceModalOpen(false);
@@ -986,16 +987,16 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
       return;
     }
     try {
-      setIsSubmitting(true);
-      if (note.storagePath) {
-        await deleteUnitNoteFile(note.storagePath);
+      const [docResult] = await Promise.allSettled([
+        deleteNote(note.id),
+        note.storagePath ? deleteUnitNoteFile(note.storagePath) : Promise.resolve()
+      ]);
+      if (docResult.status === 'rejected') {
+        throw docResult.reason;
       }
-      await deleteNote(note.id);
       showNotification('success', `Note "${note.title}" deleted.`);
     } catch (err: any) {
       showNotification('error', err?.message || 'Failed to delete note.');
-    } finally {
-      setIsSubmitting(false);
     }
   };
 

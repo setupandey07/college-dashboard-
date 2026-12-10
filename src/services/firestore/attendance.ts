@@ -9,6 +9,7 @@ import {
   query,
   where,
   orderBy,
+  limit,
   onSnapshot,
   Unsubscribe,
   serverTimestamp
@@ -27,9 +28,9 @@ export function subscribeAttendanceSessions(
   onData: (sessions: AttendanceSession[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  const colRef = collection(db, SESSIONS_COLLECTION);
+  const q = query(collection(db, SESSIONS_COLLECTION), limit(200));
   return onSnapshot(
-    colRef,
+    q,
     (snapshot) => {
       const list = snapshot.docs.map(doc => {
         const data = doc.data();

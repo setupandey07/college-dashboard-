@@ -242,12 +242,12 @@ export const AnnouncementsModule: React.FC = () => {
   };
 
   const handleDelete = async (id: string) => {
+    setDeleteConfirmId(null);
+    if (selectedCircular?.id === id) {
+      setSelectedCircular(null);
+    }
     try {
       await deleteAnnouncement(id);
-      setDeleteConfirmId(null);
-      if (selectedCircular?.id === id) {
-        setSelectedCircular(null);
-      }
       showNotification('success', 'Circular deleted from notice board.');
     } catch (err: any) {
       showNotification('error', 'Failed to delete circular.');

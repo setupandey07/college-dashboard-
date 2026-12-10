@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -71,6 +71,7 @@ export const WelfareApprovalPanel: React.FC = () => {
   const [venueFilter, setVenueFilter] = useState<'all' | CampusVenue>('all');
   const [scheduleVenueFilter, setScheduleVenueFilter] = useState<'all' | CampusVenue>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
 
   // Review Modal State
   const [reviewingProposal, setReviewingProposal] = useState<WelfareEventProposal | null>(null);
@@ -115,7 +116,7 @@ export const WelfareApprovalPanel: React.FC = () => {
   }, [proposals]);
 
   const filteredProposals = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     return proposals.filter((p) => {
       if (statusFilter !== 'all' && p.status !== statusFilter) return false;
       if (categoryFilter !== 'all' && p.category !== categoryFilter) return false;
@@ -129,7 +130,7 @@ export const WelfareApprovalPanel: React.FC = () => {
         p.usn.toLowerCase().includes(q)
       );
     });
-  }, [proposals, statusFilter, categoryFilter, venueFilter, searchQuery]);
+  }, [proposals, statusFilter, categoryFilter, venueFilter, deferredSearchQuery]);
 
   const bookedScheduleProposals = useMemo(() => {
     return proposals
@@ -207,9 +208,41 @@ export const WelfareApprovalPanel: React.FC = () => {
       approvedBudgetVal = parsed;
     }
 
+    const targetProposal = reviewingProposal;
+    const prevSnapshot = proposals;
+    const statusText = STATUS_BADGES[targetStatus]?.label || targetStatus;
+    const nowIso = new Date().toISOString();
+
+    setProposals((prev) =>
+      prev.map((item) =>
+        item.id === targetProposal.id
+          ? {
+              ...item,
+              status: targetStatus,
+              ...(typeof approvedBudgetVal === 'number' ? { approvedBudgetInr: approvedBudgetVal } : {}),
+              reviewedByUid: reviewerUid,
+              reviewedByName: currentUser?.name || 'Associate Dean (SW)',
+              reviewerRole: actualRole || 'associate_dean',
+              reviewRemarks: reviewRemarks.trim(),
+              reviewedAt: nowIso,
+              updatedAt: nowIso
+            }
+          : item
+      )
+    );
+    setActionBanner({
+      type: 'success',
+      message: `${targetProposal.proposalCode} (${targetProposal.eventTitle}) updated to ${statusText}${
+        typeof approvedBudgetVal === 'number'
+          ? ` with sanctioned budget ${formatInr(approvedBudgetVal)}`
+          : ''
+      }.`,
+    });
+    setReviewingProposal(null);
+
     setIsProcessing(true);
     try {
-      await reviewWelfareProposal(reviewingProposal.id, {
+      await reviewWelfareProposal(targetProposal.id, {
         status: targetStatus,
         ...(typeof approvedBudgetVal === 'number' ? { approvedBudgetInr: approvedBudgetVal } : {}),
         reviewedByUid: reviewerUid,
@@ -217,19 +250,9 @@ export const WelfareApprovalPanel: React.FC = () => {
         reviewerRole: actualRole || 'associate_dean',
         reviewRemarks: reviewRemarks.trim(),
       });
-
-      const statusText = STATUS_BADGES[targetStatus]?.label || targetStatus;
-      setActionBanner({
-        type: 'success',
-        message: `${reviewingProposal.proposalCode} (${reviewingProposal.eventTitle}) updated to ${statusText}${
-          typeof approvedBudgetVal === 'number'
-            ? ` with sanctioned budget ${formatInr(approvedBudgetVal)}`
-            : ''
-        }.`,
-      });
-      setReviewingProposal(null);
     } catch (err: any) {
-      setModalError(err?.message || 'Failed to save proposal decision.');
+      setProposals(prevSnapshot);
+      setActionBanner({ type: 'error', message: err?.message || 'Failed to save proposal decision. Changes rolled back.' });
     } finally {
       setIsProcessing(false);
     }

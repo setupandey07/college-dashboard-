@@ -2534,6 +2534,8 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({ initialTab }) => {
                   <img
                     src={inspectingSession.classPhotoUrl}
                     alt="Class attendance evidence"
+                    loading="lazy"
+                    decoding="async"
                     className="w-full h-40 object-cover rounded-xl border border-slate-200"
                   />
                 </div>

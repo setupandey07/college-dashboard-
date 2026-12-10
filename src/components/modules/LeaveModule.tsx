@@ -34,6 +34,7 @@ import {
   subscribeStudentLeaveRequests,
 } from '../../services/firestore/leaves';
 import { uploadLeaveDocument } from '../../services/storage';
+import { UploadProgressBar } from '../common/UploadProgressBar';
 import {
   LeaveCategory,
   LeaveRequestStatus,
@@ -159,6 +160,7 @@ export const LeaveModule: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [successLeaveCode, setSuccessLeaveCode] = useState<string | null>(null);
 
@@ -333,8 +335,9 @@ export const LeaveModule: React.FC = () => {
     }
 
     setIsSubmitting(true);
+    setUploadProgress(0);
     try {
-      const documentUrl = await uploadLeaveDocument(studentUid, documentFile!);
+      const documentUrl = await uploadLeaveDocument(studentUid, documentFile!, setUploadProgress);
 
       const created = await createStudentLeaveRequest({
         studentUid,
@@ -372,6 +375,7 @@ export const LeaveModule: React.FC = () => {
       );
     } finally {
       setIsSubmitting(false);
+      setUploadProgress(null);
     }
   };
 
@@ -707,6 +711,8 @@ export const LeaveModule: React.FC = () => {
                     <img
                       src={documentPreviewUrl}
                       alt="Leave proof preview"
+                      loading="lazy"
+                      decoding="async"
                       className="w-14 h-14 rounded-lg object-cover border border-slate-200 shrink-0"
                     />
                   ) : (
@@ -743,6 +749,10 @@ export const LeaveModule: React.FC = () => {
               </button>
             )}
           </div>
+
+          {isSubmitting && uploadProgress !== null && (
+            <UploadProgressBar progress={uploadProgress} label="Optimizing & uploading supporting proof..." />
+          )}
 
           <div className="pt-2 border-t border-slate-100 flex justify-end">
             <button

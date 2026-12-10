@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useCallback, useDeferredValue } from 'react';
 import {
   CalendarCheck,
   CheckCircle2,
@@ -95,11 +95,13 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({ initialTab }
 
   // Personal Attendance History Filter States
   const [historySearch, setHistorySearch] = useState('');
+  const deferredHistorySearch = useDeferredValue(historySearch);
   const [historySubjectFilter, setHistorySubjectFilter] = useState('all');
   const [historyStatusFilter, setHistoryStatusFilter] = useState<'all' | 'present' | 'absent'>('all');
 
   // Missed Topics & Learning Catch-Up Filter States
   const [missedSearch, setMissedSearch] = useState('');
+  const deferredMissedSearch = useDeferredValue(missedSearch);
   const [missedSubjectFilter, setMissedSubjectFilter] = useState('all');
 
   // SECTION FILTER: Strictly Database Sections (Section A, Section B)
@@ -285,8 +287,8 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({ initialTab }
           return false;
         }
       }
-      if (historySearch.trim()) {
-        const q = historySearch.toLowerCase().trim();
+      if (deferredHistorySearch.trim()) {
+        const q = deferredHistorySearch.toLowerCase().trim();
         const topicMatch = (rec.topicCovered || '').toLowerCase().includes(q);
         const subMatch = (rec.subjectName || '').toLowerCase().includes(q) || (rec.subjectCode || '').toLowerCase().includes(q);
         const facMatch = (rec.facultyName || '').toLowerCase().includes(q);
@@ -294,7 +296,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({ initialTab }
       }
       return true;
     });
-  }, [personalHistory, historyStatusFilter, historySubjectFilter, historySearch]);
+  }, [personalHistory, historyStatusFilter, historySubjectFilter, deferredHistorySearch]);
 
   // Missed Classes (Strictly personal attendance records where status === 'absent')
   const missedClasses = useMemo(() => {
@@ -310,8 +312,8 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({ initialTab }
           return false;
         }
       }
-      if (missedSearch.trim()) {
-        const q = missedSearch.toLowerCase().trim();
+      if (deferredMissedSearch.trim()) {
+        const q = deferredMissedSearch.toLowerCase().trim();
         const topicMatch = (rec.topicCovered || '').toLowerCase().includes(q);
         const subMatch =
           (rec.subjectName || '').toLowerCase().includes(q) ||
@@ -321,7 +323,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({ initialTab }
       }
       return true;
     });
-  }, [missedClasses, missedSubjectFilter, missedSearch]);
+  }, [missedClasses, missedSubjectFilter, deferredMissedSearch]);
 
   const handleViewNote = (note: MasterNote) => {
     if (!note.fileUrl) {
@@ -2129,6 +2131,8 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({ initialTab }
                   <img
                     src={classPhoto}
                     alt="Class attendance evidence"
+                    loading="lazy"
+                    decoding="async"
                     className="w-64 h-40 object-cover"
                   />
                   <div className="absolute bottom-0 inset-x-0 bg-black/75 p-1.5 text-white text-[10px] flex items-center justify-between">
@@ -2549,6 +2553,8 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({ initialTab }
                                 <img
                                   src={sess.classPhotoUrl}
                                   alt="Evidence"
+                                  loading="lazy"
+                                  decoding="async"
                                   className="w-12 h-9 object-cover group-hover:scale-105 transition-transform"
                                 />
                                 <div className="absolute inset-0 bg-black/30 group-hover:bg-black/10 flex items-center justify-center">
@@ -3461,6 +3467,8 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({ initialTab }
                   <img
                     src={verifyingSession.classPhotoUrl}
                     alt="Class photo proof"
+                    loading="lazy"
+                    decoding="async"
                     className="w-full max-h-72 object-cover"
                   />
                   <div className="absolute bottom-0 inset-x-0 bg-black/75 p-2 text-white text-xs flex items-center justify-between">

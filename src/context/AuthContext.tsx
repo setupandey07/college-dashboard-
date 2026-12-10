@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   GoogleAuthProvider,
   signInWithPopup,
@@ -793,7 +793,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   /**
    * Google Sign-In with Popup and Diagnostic Error Handling
    */
-  const signInWithGoogle = async () => {
+  const signInWithGoogle = useCallback(async () => {
     setAuthState('SIGNING_IN');
     setAuthError(null);
     try {
@@ -846,12 +846,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
       setAuthState('ACCESS_DENIED');
     }
-  };
+  }, [verifyIdentityAndResolveProfile]);
 
   /**
    * Institutional Email & Password Sign-In
    */
-  const signInWithEmail = async (email: string, password: string) => {
+  const signInWithEmail = useCallback(async (email: string, password: string) => {
     const normEmail = normalizeEmail(email);
     if (!normEmail || !password) {
       setAuthError({
@@ -930,12 +930,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
       setAuthState('ACCESS_DENIED');
     }
-  };
+  }, [verifyIdentityAndResolveProfile]);
 
   /**
    * Institutional Email & Password Sign-Up
    */
-  const signUpWithEmail = async (details: {
+  const signUpWithEmail = useCallback(async (details: {
     email: string;
     password: string;
     name: string;
@@ -1143,23 +1143,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
       setAuthState('ACCESS_DENIED');
     }
-  };
+  }, [verifyIdentityAndResolveProfile]);
 
   /**
    * Development Testing Simulator
    */
-  const simulateIdentityVerification = async (email: string, uid?: string, displayName?: string) => {
+  const simulateIdentityVerification = useCallback(async (email: string, uid?: string, displayName?: string) => {
     await verifyIdentityAndResolveProfile({
       email,
       uid: uid || `dev-${Date.now()}`,
       displayName: displayName || email
     });
-  };
+  }, [verifyIdentityAndResolveProfile]);
 
   /**
    * Secure Logout
    */
-  const logout = async () => {
+  const logout = useCallback(async () => {
     try {
       await signOut(auth);
     } catch (e) {
@@ -1185,7 +1185,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (typeof window !== 'undefined' && window.history.pushState) {
       window.history.pushState({}, '', '/');
     }
-  };
+  }, [clearSimulationStorage, firebaseUser?.uid, currentUser?.id]);
 
   /**
    * Return back to Admin mode seamlessly
@@ -1211,7 +1211,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
    * Switching role changes only the testing simulation view (simulatedRole).
    * It must NEVER change currentUser, select another user's account, or promote non-admins!
    */
-  const setRole = (newRole: UserRole) => {
+  const setRole = useCallback((newRole: UserRole) => {
     if (!isAdminSimulationAllowed(actualRole)) {
       console.warn('[Security Guard] Unauthorized role switch rejected. Only authenticated Admin can switch simulator view.');
       return;
@@ -1229,14 +1229,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     setSimulatedRole(validTarget);
-  };
+  }, [actualRole, currentUser, returnToAdmin]);
 
-  const clearAuthError = () => {
+  const clearAuthError = useCallback(() => {
     setAuthError(null);
     setAuthState('UNAUTHENTICATED');
-  };
+  }, []);
 
-  const updateCurrentUserProfile = async (updatedData: Partial<UserProfile>): Promise<void> => {
+  const updateCurrentUserProfile = useCallback(async (updatedData: Partial<UserProfile>): Promise<void> => {
     if (!currentUser) return;
 
     const isFirstTimeSetup = !currentUser.isProfileComplete;
@@ -1419,52 +1419,79 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         console.warn('Secondary student collection sync notice:', e);
       }
     }
-  };
+  }, [currentUser, firebaseUser?.uid]);
 
   // Strictly check that role switcher is ONLY permitted for authentic Admin users
   const isDevRoleSwitcherActive = isAdminSimulationAllowed(actualRole);
 
-  const defaultEmptyUser: UserProfile = {
-    id: firebaseUser?.uid || '',
-    name: firebaseUser?.displayName || 'Institutional Member',
-    email: firebaseUser?.email || '',
-    role: effectiveRole || 'student',
-    department: 'Academic Portal',
-    departmentCode: 'UNASSIGNED',
-    regId: 'MEM-000',
-    avatar: firebaseUser?.photoURL || '',
-    phone: '',
-    joiningYear: '2026',
-    status: 'active'
-  };
+  const defaultEmptyUser: UserProfile = useMemo(
+    () => ({
+      id: firebaseUser?.uid || '',
+      name: firebaseUser?.displayName || 'Institutional Member',
+      email: firebaseUser?.email || '',
+      role: effectiveRole || 'student',
+      department: 'Academic Portal',
+      departmentCode: 'UNASSIGNED',
+      regId: 'MEM-000',
+      avatar: firebaseUser?.photoURL || '',
+      phone: '',
+      joiningYear: '2026',
+      status: 'active'
+    }),
+    [firebaseUser?.uid, firebaseUser?.displayName, firebaseUser?.email, firebaseUser?.photoURL, effectiveRole]
+  );
 
   // Indicator for role simulation / preview mode
   const isSimulatingRole = actualRole === 'admin' && effectiveRole !== null && effectiveRole !== 'admin';
 
+  const contextValue = useMemo<AuthContextType>(
+    () => ({
+      authState,
+      authError,
+      firebaseUser,
+      currentUser: currentUser || defaultEmptyUser,
+      actualRole,
+      effectiveRole,
+      currentRole,
+      isSimulatingRole,
+      isDevRoleSwitcherActive,
+      allUsers,
+      signInWithGoogle,
+      signInWithEmail,
+      signUpWithEmail,
+      logout,
+      setRole,
+      returnToAdmin,
+      clearAuthError,
+      updateCurrentUserProfile,
+      simulateIdentityVerification
+    }),
+    [
+      authState,
+      authError,
+      firebaseUser,
+      currentUser,
+      defaultEmptyUser,
+      actualRole,
+      effectiveRole,
+      currentRole,
+      isSimulatingRole,
+      isDevRoleSwitcherActive,
+      allUsers,
+      signInWithGoogle,
+      signInWithEmail,
+      signUpWithEmail,
+      logout,
+      setRole,
+      returnToAdmin,
+      clearAuthError,
+      updateCurrentUserProfile,
+      simulateIdentityVerification
+    ]
+  );
+
   return (
-    <AuthContext.Provider
-      value={{
-        authState,
-        authError,
-        firebaseUser,
-        currentUser: currentUser || defaultEmptyUser,
-        actualRole,
-        effectiveRole,
-        currentRole,
-        isSimulatingRole,
-        isDevRoleSwitcherActive,
-        allUsers,
-        signInWithGoogle,
-        signInWithEmail,
-        signUpWithEmail,
-        logout,
-        setRole,
-        returnToAdmin,
-        clearAuthError,
-        updateCurrentUserProfile,
-        simulateIdentityVerification
-      }}
-    >
+    <AuthContext.Provider value={contextValue}>
       {children}
     </AuthContext.Provider>
   );

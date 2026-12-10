@@ -7,6 +7,7 @@ import {
   deleteDoc,
   query,
   where,
+  limit,
   onSnapshot,
   Unsubscribe,
   serverTimestamp
@@ -69,7 +70,7 @@ export function subscribeQueries(
 
   // 1. Admin Oversight: Full Institutional Visibility (or Admin simulating any role view)
   if (user.role === 'admin' || role === 'admin') {
-    const colRef = collection(db, COLLECTION);
+    const colRef = query(collection(db, COLLECTION), limit(200));
     return onSnapshot(
       colRef,
       (snapshot) => {
@@ -102,7 +103,7 @@ export function subscribeQueries(
     };
 
     // Query by createdByUserId
-    const qCreatedUser = query(collection(db, COLLECTION), where('createdByUserId', '==', userId));
+    const qCreatedUser = query(collection(db, COLLECTION), where('createdByUserId', '==', userId), limit(100));
     unsubs.push(
       onSnapshot(
         qCreatedUser,
@@ -115,7 +116,7 @@ export function subscribeQueries(
     );
 
     // Query by createdBy (primary owner UID)
-    const qCreated = query(collection(db, COLLECTION), where('createdBy', '==', userId));
+    const qCreated = query(collection(db, COLLECTION), where('createdBy', '==', userId), limit(100));
     unsubs.push(
       onSnapshot(
         qCreated,
@@ -129,7 +130,7 @@ export function subscribeQueries(
 
     // Also query by studentId for backward compatibility
     if (user.regId && user.regId !== userId) {
-      const qUsn = query(collection(db, COLLECTION), where('studentId', '==', userId));
+      const qUsn = query(collection(db, COLLECTION), where('studentId', '==', userId), limit(100));
       unsubs.push(
         onSnapshot(
           qUsn,

@@ -31,6 +31,7 @@ import {
   subscribeStudentComplaints,
 } from '../../services/firestore/complaints';
 import { uploadComplaintEvidence } from '../../services/storage';
+import { UploadProgressBar } from '../common/UploadProgressBar';
 import {
   CampusComplaint,
   ComplaintCategory,
@@ -105,6 +106,7 @@ export const ComplaintsModule: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [successTicketCode, setSuccessTicketCode] = useState<string | null>(null);
 
@@ -308,10 +310,11 @@ export const ComplaintsModule: React.FC = () => {
     }
 
     setIsSubmitting(true);
+    setUploadProgress(evidenceFile ? 0 : null);
     try {
       let evidenceUrl: string | undefined;
       if (evidenceFile) {
-        evidenceUrl = await uploadComplaintEvidence(studentUid, evidenceFile);
+        evidenceUrl = await uploadComplaintEvidence(studentUid, evidenceFile, setUploadProgress);
       }
 
       const created = await createCampusComplaint({
@@ -343,6 +346,7 @@ export const ComplaintsModule: React.FC = () => {
       );
     } finally {
       setIsSubmitting(false);
+      setUploadProgress(null);
     }
   };
 
@@ -549,6 +553,8 @@ export const ComplaintsModule: React.FC = () => {
                   <img
                     src={evidencePreviewUrl}
                     alt="Selected complaint evidence"
+                    loading="lazy"
+                    decoding="async"
                     className="w-16 h-16 rounded-lg object-cover border border-slate-200 shrink-0"
                   />
                   <div className="min-w-0">
@@ -602,6 +608,10 @@ export const ComplaintsModule: React.FC = () => {
               </p>
             </div>
           </label>
+
+          {isSubmitting && uploadProgress !== null && (
+            <UploadProgressBar progress={uploadProgress} label="Compressing & uploading photo evidence..." />
+          )}
 
           <div className="pt-2 border-t border-slate-100 flex justify-end">
             <button
@@ -759,6 +769,8 @@ export const ComplaintsModule: React.FC = () => {
                           <img
                             src={ticket.evidenceUrl}
                             alt="Complaint evidence thumbnail"
+                            loading="lazy"
+                            decoding="async"
                             className="w-12 h-12 rounded-lg object-cover"
                           />
                           <span className="text-[11px] font-semibold text-slate-600 group-hover:text-emerald-800">
@@ -986,6 +998,8 @@ export const ComplaintsModule: React.FC = () => {
             <img
               src={lightboxImageUrl}
               alt="Complaint evidence preview"
+              loading="lazy"
+              decoding="async"
               className="w-full max-h-[80vh] object-contain rounded-xl bg-slate-100"
             />
           </div>

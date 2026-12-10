@@ -730,6 +730,8 @@ export const ProfileModule: React.FC = () => {
                 <img
                   src={currentUser.avatar}
                   alt={currentUser.name}
+                  loading="lazy"
+                  decoding="async"
                   className="w-16 h-16 sm:w-20 sm:h-20 rounded-full object-cover border-2 border-slate-200 shadow-sm"
                   onError={(e) => {
                     // Fallback to initial if image fails
@@ -871,6 +873,8 @@ export const ProfileModule: React.FC = () => {
                   <img
                     src={avatar}
                     alt="Preview"
+                    loading="lazy"
+                    decoding="async"
                     className="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0"
                     onError={(e) => {
                       (e.target as HTMLElement).style.display = 'none';

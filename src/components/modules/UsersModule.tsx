@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useDeferredValue, useMemo, useState } from 'react';
 import {
   Users,
   Search,
@@ -54,6 +54,7 @@ export const UsersModule: React.FC = () => {
   } = useAcademicData();
   const [roleFilter, setRoleFilter] = useState<string>('all');
   const [search, setSearch] = useState<string>('');
+  const deferredSearch = useDeferredValue(search);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [isPurging, setIsPurging] = useState(false);
@@ -72,7 +73,7 @@ export const UsersModule: React.FC = () => {
     hodDeptName !== 'unassigned department'
   );
 
-  const isUserInHodDept = (u: UserProfile) => {
+  const isUserInHodDept = useCallback((u: UserProfile) => {
     if (currentRole !== 'hod') return true;
     if (!isHodAssigned) return false;
     const uCode = (u.departmentCode || '').toUpperCase().trim();
@@ -81,7 +82,7 @@ export const UsersModule: React.FC = () => {
       (hodDeptCode && uCode === hodDeptCode) ||
       (hodDeptName && (uDept === hodDeptName || uDept.includes(hodDeptName) || hodDeptName.includes(uDept)))
     );
-  };
+  }, [currentRole, isHodAssigned, hodDeptCode, hodDeptName]);
 
   // Dedicated Member Inspection / Dossier State
   const [inspectingUser, setInspectingUser] = useState<UserProfile | null>(null);
@@ -272,27 +273,34 @@ export const UsersModule: React.FC = () => {
   };
 
   // 100% Database-driven filter + HOD Department-level Isolation
-  const filteredUsers = users.filter(u => {
-    // HOD is strictly restricted to members of their own department
-    if (currentRole === 'hod' && !isUserInHodDept(u)) {
-      return false;
-    }
-    const matchesRole = roleFilter === 'all' || u.role === roleFilter;
-    const matchesSearch =
-      u.name.toLowerCase().includes(search.toLowerCase()) ||
-      u.email.toLowerCase().includes(search.toLowerCase()) ||
-      (u.regId && u.regId.toLowerCase().includes(search.toLowerCase())) ||
-      (u.department && u.department.toLowerCase().includes(search.toLowerCase()));
-    return matchesRole && matchesSearch;
-  }).sort((a, b) => {
-    // Sort students by official roll number / USN
-    if (a.role === 'student' && b.role === 'student') {
-      return compareRollNumbers(a.regId, b.regId);
-    }
-    if (a.role === 'student') return 1;
-    if (b.role === 'student') return -1;
-    return a.name.localeCompare(b.name);
-  });
+  const filteredUsers = useMemo(() => {
+    const q = deferredSearch.trim().toLowerCase();
+    return users
+      .filter((u) => {
+        // HOD is strictly restricted to members of their own department
+        if (currentRole === 'hod' && !isUserInHodDept(u)) {
+          return false;
+        }
+        const matchesRole = roleFilter === 'all' || u.role === roleFilter;
+        if (!matchesRole) return false;
+        if (!q) return true;
+        return (
+          u.name.toLowerCase().includes(q) ||
+          u.email.toLowerCase().includes(q) ||
+          (u.regId && u.regId.toLowerCase().includes(q)) ||
+          (u.department && u.department.toLowerCase().includes(q))
+        );
+      })
+      .sort((a, b) => {
+        // Sort students by official roll number / USN
+        if (a.role === 'student' && b.role === 'student') {
+          return compareRollNumbers(a.regId, b.regId);
+        }
+        if (a.role === 'student') return 1;
+        if (b.role === 'student') return -1;
+        return a.name.localeCompare(b.name);
+      });
+  }, [users, currentRole, isUserInHodDept, roleFilter, deferredSearch]);
 
   const getInitials = (name: string) => {
     const parts = name.replace(/^Dr\.\s*|^Prof\.\s*|^Mr\.\s*/i, '').trim().split(' ');
@@ -371,9 +379,9 @@ export const UsersModule: React.FC = () => {
       return;
     }
 
+    setDeleteConfirmId(null);
     try {
       await deleteUser(userId);
-      setDeleteConfirmId(null);
       showNotification('success', 'User removed from institutional records.');
     } catch (err: any) {
       showNotification('error', err?.message || 'Failed to delete user.');

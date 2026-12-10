@@ -213,7 +213,7 @@ export function subscribeStudentOutings(
   }
 
   try {
-    const q = query(collection(db, COLLECTION), where('studentUid', '==', studentUid));
+    const q = query(collection(db, COLLECTION), where('studentUid', '==', studentUid), limit(100));
     return onSnapshot(
       q,
       (snapshot) => {
@@ -240,7 +240,7 @@ export function subscribeAllOutings(
   onError?: (err: Error) => void
 ): Unsubscribe {
   try {
-    const q = query(collection(db, COLLECTION));
+    const q = query(collection(db, COLLECTION), limit(200));
     return onSnapshot(
       q,
       (snapshot) => {
@@ -487,7 +487,8 @@ export function subscribeRecentGateScanLogs(
   onError?: (err: Error) => void
 ): Unsubscribe {
   try {
-    const q = query(collection(db, GATE_LOGS_COLLECTION));
+    const effectiveLimit = limitCount > 0 ? Math.min(limitCount, 200) : 100;
+    const q = query(collection(db, GATE_LOGS_COLLECTION), limit(effectiveLimit));
     return onSnapshot(
       q,
       (snapshot) => {
@@ -514,7 +515,7 @@ export function subscribeActiveCheckedOutOutings(
   onError?: (err: Error) => void
 ): Unsubscribe {
   try {
-    const q = query(collection(db, COLLECTION), where('gateStatus', '==', 'checked_out'));
+    const q = query(collection(db, COLLECTION), where('gateStatus', '==', 'checked_out'), limit(150));
     return onSnapshot(
       q,
       (snapshot) => {

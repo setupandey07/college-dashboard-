@@ -218,13 +218,13 @@ export const QueriesModule: React.FC = () => {
   const [deletingQueryId, setDeletingQueryId] = useState<string | null>(null);
 
   const handleDeleteQuery = async (queryId: string) => {
+    setDeletingQueryId(null);
+    if (selectedQueryId === queryId) {
+      const remaining = authorizedQueries.filter(q => q.id !== queryId);
+      setSelectedQueryId(remaining[0]?.id || null);
+    }
     try {
       await deleteQuery(queryId);
-      setDeletingQueryId(null);
-      if (selectedQueryId === queryId) {
-        const remaining = authorizedQueries.filter(q => q.id !== queryId);
-        setSelectedQueryId(remaining[0]?.id || null);
-      }
       showNotification('success', 'Inquiry ticket deleted from database.');
     } catch (err) {
       showNotification('error', 'Failed to delete inquiry ticket.');

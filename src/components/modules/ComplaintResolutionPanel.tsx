@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -89,6 +89,7 @@ export const ComplaintResolutionPanel: React.FC = () => {
   const [categoryFilter, setCategoryFilter] = useState<FilterCategory>('all');
   const [priorityFilter, setPriorityFilter] = useState<FilterPriority>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
 
   // Modal Review & Action State
   const [reviewingTicket, setReviewingTicket] = useState<CampusComplaint | null>(null);
@@ -170,7 +171,7 @@ export const ComplaintResolutionPanel: React.FC = () => {
   }, [complaints]);
 
   const filteredComplaints = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     return complaints.filter((item) => {
       if (statusTab === 'overdue') {
         if (!isComplaintOverdue48h(item)) return false;
@@ -197,7 +198,7 @@ export const ComplaintResolutionPanel: React.FC = () => {
       }
       return false;
     });
-  }, [complaints, statusTab, categoryFilter, priorityFilter, searchQuery]);
+  }, [complaints, statusTab, categoryFilter, priorityFilter, deferredSearchQuery]);
 
   const openTicketModal = (ticket: CampusComplaint) => {
     setReviewingTicket(ticket);
@@ -228,23 +229,44 @@ export const ComplaintResolutionPanel: React.FC = () => {
       return;
     }
 
+    const targetTicket = reviewingTicket;
+    const prevSnapshot = complaints;
+    const nowIso = new Date().toISOString();
+    const updatedCode = targetTicket.ticketCode || targetTicket.id;
+
+    // Optimistic UI update + immediate modal close
+    setComplaints((prev) =>
+      prev.map((c) =>
+        c.id === targetTicket.id
+          ? {
+              ...c,
+              status: targetStatus,
+              handledByUid: staffUid,
+              handledByName: currentUser?.name || 'Campus Authority',
+              assignedToRole: currentRole,
+              resolutionRemarks: resolutionRemarks.trim(),
+              ...(targetStatus === 'resolved' || targetStatus === 'rejected' ? { resolvedAt: nowIso } : {}),
+              updatedAt: nowIso
+            }
+          : c
+      )
+    );
+    setReviewingTicket(null);
+    setActionSuccess(`Ticket ${updatedCode} updated to ${STATUS_META[targetStatus].label}.`);
+
     setIsUpdating(true);
     try {
-      await updateComplaintStatus(reviewingTicket.id, {
+      await updateComplaintStatus(targetTicket.id, {
         status: targetStatus,
         handledByUid: staffUid,
         handledByName: currentUser?.name || 'Campus Authority',
         assignedToRole: currentRole,
         resolutionRemarks: resolutionRemarks.trim(),
       });
-
-      const updatedCode = reviewingTicket.ticketCode || reviewingTicket.id;
-      setReviewingTicket(null);
-      setActionSuccess(
-        `Ticket ${updatedCode} updated to ${STATUS_META[targetStatus].label}.`
-      );
     } catch (err: any) {
-      setActionError(err?.message || 'Failed to update complaint status. Please try again.');
+      setComplaints(prevSnapshot);
+      setActionSuccess(null);
+      setActionError(err?.message || 'Failed to update complaint status. Changes were rolled back.');
     } finally {
       setIsUpdating(false);
     }
@@ -711,6 +733,8 @@ export const ComplaintResolutionPanel: React.FC = () => {
                     <img
                       src={reviewingTicket.evidenceUrl}
                       alt="Complaint photo proof"
+                      loading="lazy"
+                      decoding="async"
                       className="w-20 h-20 rounded-lg object-cover border border-slate-200"
                     />
                     <span className="text-xs font-semibold text-emerald-800">
@@ -842,6 +866,8 @@ export const ComplaintResolutionPanel: React.FC = () => {
             <img
               src={lightboxImageUrl}
               alt="Complaint evidence full preview"
+              loading="lazy"
+              decoding="async"
               className="w-full max-h-[80vh] object-contain rounded-xl bg-slate-100"
             />
           </div>
