@@ -31,6 +31,7 @@ import {
   validateLeaveApplicationInput,
 } from '../../lib/leaveValidation';
 import { handlePhoneKeyDown, normalizePrefillPhone, sanitizePhoneInput } from '../../lib/phoneValidation';
+import { ACADEMIC_SECTIONS, normalizeValidAcademicSection } from '../../lib/academicConstants';
 import {
   calculateInclusiveLeaveDays,
   createStudentLeaveRequest,
@@ -371,7 +372,7 @@ export const LeaveModule: React.FC<SearchSeedProps> = ({
           .trim()
           .toUpperCase(),
         semester: Number(currentUser.semester) || 1,
-        section: currentUser.section || 'A',
+        section: normalizeValidAcademicSection(currentUser.section) || ACADEMIC_SECTIONS[0],
         studentPhone: sanitizePhoneInput(studentPhone),
         category,
         title: title.trim(),

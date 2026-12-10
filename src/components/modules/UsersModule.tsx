@@ -33,6 +33,12 @@ import { updateUserProfile } from '../../services/firestore/users';
 import { updateStudentProfile } from '../../services/firestore/students';
 import { compareRollNumbers } from '../../lib/academicSort';
 import {
+  ACADEMIC_SECTIONS,
+  formatAcademicSectionLabel,
+  isValidAcademicSection,
+  toAcademicSectionLabelIfValid
+} from '../../lib/academicConstants';
+import {
   sanitizePhoneInput,
   validatePhoneNumber,
   handlePhoneKeyDown,
@@ -129,16 +135,8 @@ export const UsersModule: React.FC<SearchSeedProps> = ({ initialSearchQuery, sea
 
   const activeDept = departments.find(d => d.code === selectedDeptCode);
 
-  // Clean Section list: Strictly database sections, Section A & Section B (no synthetic C, D, or random numbers)
-  const availableSections = Array.from(
-    new Set([
-      ...(sections || [])
-        .map(s => s.sectionName)
-        .filter(sec => sec === 'Section A' || sec === 'Section B' || sec === 'A' || sec === 'B'),
-      'Section A',
-      'Section B'
-    ])
-  );
+  // Clean Section list: Strictly Section A & Section B
+  const availableSections = ACADEMIC_SECTIONS.map(formatAcademicSectionLabel);
 
   const handleOpenInspect = (user: UserProfile) => {
     if (currentRole === 'hod' && !isUserInHodDept(user)) {
@@ -154,7 +152,7 @@ export const UsersModule: React.FC<SearchSeedProps> = ({ initialSearchQuery, sea
     setEditFormData({
       regId: user.regId || '',
       semester: user.semester || 0,
-      section: user.section || '',
+      section: toAcademicSectionLabelIfValid(user.section) || '',
       currentAcademicYear: user.currentAcademicYear || (user.semester ? `${Math.ceil(user.semester / 2)}${Math.ceil(user.semester / 2) === 1 ? 'st' : Math.ceil(user.semester / 2) === 2 ? 'nd' : Math.ceil(user.semester / 2) === 3 ? 'rd' : 'th'} Year` : ''),
       phone: user.phone || '',
       parentName: user.parentName || user.guardianName || '',
@@ -214,6 +212,16 @@ export const UsersModule: React.FC<SearchSeedProps> = ({ initialSearchQuery, sea
       }
     }
 
+    if (inspectingUser.role === 'student' && editFormData.section.trim() && !isValidAcademicSection(editFormData.section)) {
+      showNotification('error', 'Only Section A or Section B is permitted.');
+      return;
+    }
+
+    if (inspectingUser.role === 'student' && !toAcademicSectionLabelIfValid(editFormData.section)) {
+      showNotification('error', 'Please select Section A or Section B for the student.');
+      return;
+    }
+
     setIsSavingUser(true);
     try {
       // HOD cannot reassign someone outside their department
@@ -236,8 +244,9 @@ export const UsersModule: React.FC<SearchSeedProps> = ({ initialSearchQuery, sea
 
       if (inspectingUser.role === 'student') {
         const semNum = Number(editFormData.semester) || 0;
+        const normalizedSection = toAcademicSectionLabelIfValid(editFormData.section) || '';
         updates.semester = semNum;
-        updates.section = editFormData.section;
+        updates.section = normalizedSection;
         updates.currentAcademicYear = editFormData.currentAcademicYear;
         updates.parentName = editFormData.parentName.trim();
         updates.guardianName = editFormData.parentName.trim();
@@ -259,7 +268,7 @@ export const UsersModule: React.FC<SearchSeedProps> = ({ initialSearchQuery, sea
           rollNumber: editFormData.regId.trim(),
           registrationNumber: editFormData.regId.trim(),
           semester: Number(editFormData.semester) || 0,
-          section: editFormData.section,
+          section: toAcademicSectionLabelIfValid(editFormData.section) || '',
           year: studentYear,
           departmentId: targetDept ? targetDept.id : undefined,
           departmentName: targetDept ? targetDept.name : undefined
@@ -331,6 +340,11 @@ export const UsersModule: React.FC<SearchSeedProps> = ({ initialSearchQuery, sea
       return;
     }
 
+    if (role === 'student' && section.trim() && !isValidAcademicSection(section)) {
+      showNotification('error', 'Only Section A or Section B is permitted.');
+      return;
+    }
+
     const effectiveDeptCode = selectedDeptCode || 'UNASSIGNED';
     const deptInfo = departments.find(d => d.code === effectiveDeptCode);
     const deptName = deptInfo ? deptInfo.name : (effectiveDeptCode || 'Unassigned Department');
@@ -348,7 +362,7 @@ export const UsersModule: React.FC<SearchSeedProps> = ({ initialSearchQuery, sea
       regId: regId || (deptCode !== 'UNASSIGNED' ? `USN-${deptCode}-${Date.now().toString().slice(-4)}` : `USN-${Date.now().toString().slice(-4)}`),
       designation: designation || (role === 'student' ? (semNum > 0 && deptCode !== 'UNASSIGNED' ? `B.Tech ${deptCode} Sem ${semNum}` : 'Student (Unassigned)') : 'Faculty Member'),
       semester: role === 'student' ? (semNum > 0 ? semNum : undefined) : undefined,
-      section: role === 'student' ? (section || undefined) : undefined,
+      section: role === 'student' ? (toAcademicSectionLabelIfValid(section) || undefined) : undefined,
       currentAcademicYear: role === 'student' ? (currentAcademicYear || undefined) : undefined,
       joiningYear: '2026',
       status: 'active'
@@ -1175,16 +1189,23 @@ export const UsersModule: React.FC<SearchSeedProps> = ({ initialSearchQuery, sea
                             )}
                           </div>
                           {isEditingUser ? (
-                            <select
-                              value={editFormData.section}
-                              onChange={e => setEditFormData({ ...editFormData, section: e.target.value })}
-                              className="w-full p-2 rounded border border-[#E2E8F0] bg-white text-xs font-medium"
-                            >
-                              <option value="">Unassigned / Select Section</option>
-                              {availableSections.map(secName => (
-                                <option key={secName} value={secName}>{secName}</option>
-                              ))}
-                            </select>
+                            <div>
+                              <select
+                                value={editFormData.section}
+                                onChange={e => setEditFormData({ ...editFormData, section: e.target.value })}
+                                className="w-full p-2 rounded border border-[#E2E8F0] bg-white text-xs font-medium"
+                              >
+                                <option value="">Unassigned / Select Section</option>
+                                {availableSections.map(secName => (
+                                  <option key={secName} value={secName}>{secName}</option>
+                                ))}
+                              </select>
+                              {inspectingUser.section && !isValidAcademicSection(inspectingUser.section) && !editFormData.section && (
+                                <p className="text-[10px] text-amber-700 mt-1 font-medium">
+                                  Legacy section (&ldquo;{inspectingUser.section}&rdquo;) is invalid. Please pick Section A or Section B.
+                                </p>
+                              )}
+                            </div>
                           ) : (
                             <div className="p-2 rounded bg-slate-50 border border-slate-200 text-slate-800 font-medium">
                               {inspectingUser.section || 'Unassigned'}

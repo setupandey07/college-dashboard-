@@ -39,6 +39,7 @@ import { StudentAttendanceStatus, AttendanceSession, Subject, MasterNote } from 
 import { uploadAttendancePhoto } from '../../services/storage';
 import { sortStudentsByRollNumber } from '../../lib/academicSort';
 import { assertSubjectOperationAuthorized, isSubjectOperationAuthorized } from '../../lib/subjectSecurity';
+import { ACADEMIC_SECTIONS, formatAcademicSectionLabel } from '../../lib/academicConstants';
 import { FacultyAttendanceAssistPanel } from '../biometric/FacultyAttendanceAssistPanel';
 import { AttendanceReconciliationResult } from '../biometric/facultyAttendanceLogic';
 import {
@@ -119,27 +120,17 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   }, [initialSearchQuery, searchSeedKey]);
   const [missedSubjectFilter, setMissedSubjectFilter] = useState('all');
 
-  // SECTION FILTER: Strictly Database Sections (Section A, Section B)
-  // Non-negotiable requirement: ONLY Section A and Section B. No fake C, D, or random numbers.
-  const validSections = useMemo(() => {
-    const list = Array.from(
-      new Set([
-        ...(sections || [])
-          .map(s => s.sectionName)
-          .filter(name => name === 'Section A' || name === 'Section B' || name === 'A' || name === 'B'),
-        'Section A',
-        'Section B'
-      ])
-    );
-    // Normalize format
-    return list.map(s => (s.startsWith('Section') ? s : `Section ${s}`));
-  }, [sections]);
+  // SECTION FILTER: Strictly Section A and Section B (single shared source of truth)
+  const validSections = useMemo(
+    () => ACADEMIC_SECTIONS.map(formatAcademicSectionLabel),
+    []
+  );
 
   // ATTENDANCE MARKING STATE
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>(subjects[0]?.id || '');
   const [date, setDate] = useState<string>(new Date().toISOString().split('T')[0]);
   const [slot, setSlot] = useState<string>('09:00 AM – 09:50 AM (Period 1)');
-  const [section, setSection] = useState<string>('Section A');
+  const [section, setSection] = useState<string>(formatAcademicSectionLabel(ACADEMIC_SECTIONS[0]));
   const [topicCovered, setTopicCovered] = useState<string>('');
   const [roster, setRoster] = useState<StudentAttendanceStatus[]>([]);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
@@ -2401,8 +2392,10 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                   className="w-full p-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] font-medium text-slate-800 focus:bg-white focus:ring-1 focus:ring-[#4F46E5]"
                 >
                   <option value="all">All Sections</option>
-                  <option value="Section A">Section A</option>
-                  <option value="Section B">Section B</option>
+                  {ACADEMIC_SECTIONS.map(sec => {
+                    const label = formatAcademicSectionLabel(sec);
+                    return <option key={sec} value={label}>{label}</option>;
+                  })}
                 </select>
               </div>
 
@@ -3300,8 +3293,10 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                 className="w-full p-2 rounded-md border border-[#E2E8F0] bg-white font-medium text-slate-800 focus:ring-1 focus:ring-[#4F46E5]"
               >
                 <option value="all">All Class Sections</option>
-                <option value="Section A">Section A</option>
-                <option value="Section B">Section B</option>
+                {ACADEMIC_SECTIONS.map(sec => {
+                  const label = formatAcademicSectionLabel(sec);
+                  return <option key={sec} value={label}>{label}</option>;
+                })}
               </select>
             </div>
           </div>

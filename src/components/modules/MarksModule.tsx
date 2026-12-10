@@ -26,6 +26,7 @@ import {
   getAuthorizedSectionsForSubject
 } from '../../lib/subjectSecurity';
 import { normalizeSectionCode } from '../../lib/subjectSync';
+import { ACADEMIC_SECTIONS, formatAcademicSectionLabel } from '../../lib/academicConstants';
 
 export const MarksModule: React.FC = () => {
   const { currentRole, currentUser, actualRole, isSimulatingRole } = useAuth();
@@ -1111,10 +1112,10 @@ export const MarksModule: React.FC = () => {
                 className="py-1.5 px-2.5 rounded-md border border-[#D9E6DE] bg-white text-xs text-slate-700 font-medium focus:outline-none"
               >
                 <option value="All">All Sections</option>
-                <option value="Section A">Section A</option>
-                <option value="Section B">Section B</option>
-                <option value="Section C">Section C</option>
-                <option value="Section D">Section D</option>
+                {ACADEMIC_SECTIONS.map(sec => {
+                  const label = formatAcademicSectionLabel(sec);
+                  return <option key={sec} value={label}>{label}</option>;
+                })}
               </select>
 
               {/* Subject Filter (if multiple assigned) */}

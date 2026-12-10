@@ -27,6 +27,12 @@ import { useAcademicData } from '../../context/AcademicDataContext';
 import { UserProfile, Subject } from '../../types';
 import { sanitizePhoneInput, normalizePrefillPhone, validatePhoneNumber, handlePhoneKeyDown } from '../../lib/phoneValidation';
 import { normalizeLegacyProfileFields } from '../../lib/profileCompletion';
+import {
+  ACADEMIC_SECTIONS,
+  formatAcademicSectionLabel,
+  isValidAcademicSection,
+  toAcademicSectionLabelIfValid
+} from '../../lib/academicConstants';
 
 function deriveAcademicYearFromSemester(sem?: number | string): string {
   const n = Number(sem);
@@ -94,7 +100,11 @@ export const CompleteProfilePage: React.FC = () => {
   // Student specific placement
   const [selectedYear, setSelectedYear] = useState<string>(initYearStr);
   const [selectedSemester, setSelectedSemester] = useState<string>(initSemStr);
-  const [selectedSection, setSelectedSection] = useState<string>(normalizedInit.section || '');
+  const [selectedSection, setSelectedSection] = useState<string>(toAcademicSectionLabelIfValid(normalizedInit.section) || '');
+  const legacyInvalidSection =
+    normalizedInit.section && !isValidAcademicSection(normalizedInit.section)
+      ? normalizedInit.section
+      : '';
 
   // 2. Faculty / Lab Assistant Multi-Subject Selection
   const initialAssigned = currentUser.assignedSubjectIds && currentUser.assignedSubjectIds.length > 0
@@ -140,8 +150,9 @@ export const CompleteProfilePage: React.FC = () => {
     if (!selectedSemester && norm.semester > 0) {
       setSelectedSemester(String(norm.semester));
     }
-    if (!selectedSection && norm.section) {
-      setSelectedSection(norm.section);
+    const validNormSection = toAcademicSectionLabelIfValid(norm.section);
+    if (!selectedSection && validNormSection) {
+      setSelectedSection(validNormSection);
     }
     if (!phone && (norm.phone || currentUser.phone)) {
       setPhone(normalizePrefillPhone(norm.phone || currentUser.phone));
@@ -295,23 +306,8 @@ export const CompleteProfilePage: React.FC = () => {
     }
   };
 
-  // Dynamic sections from database matching selected department and academic year
-  const dbMatchedSections = (dbSections || []).filter(s =>
-    s.status !== 'inactive' &&
-    (!selectedDeptCode || s.departmentCode?.toUpperCase() === selectedDeptCode.toUpperCase()) &&
-    (!selectedYear || s.academicYear === selectedYear)
-  );
-
-  const availableSectionOptions = Array.from(
-    new Set([
-      ...(selectedSection ? [selectedSection] : []),
-      ...dbMatchedSections.map(s => s.sectionName),
-      'Section A',
-      'Section B',
-      'Section C',
-      'B'
-    ])
-  );
+  // Sections restricted strictly to Section A and Section B across the institution
+  const availableSectionOptions = ACADEMIC_SECTIONS.map(formatAcademicSectionLabel);
 
   const handleYearChange = (yearVal: string) => {
     setSelectedYear(yearVal);
@@ -350,8 +346,8 @@ export const CompleteProfilePage: React.FC = () => {
       if (!selectedSemester || Number(selectedSemester) <= 0) {
         errors.semester = 'Enrolled Semester is required.';
       }
-      if (!selectedSection) {
-        errors.section = 'Assigned Section is required (e.g. Section A, Section B).';
+      if (!toAcademicSectionLabelIfValid(selectedSection)) {
+        errors.section = 'Assigned Section must be Section A or Section B.';
       }
       if (!admissionYear || Number(admissionYear) < 2018 || Number(admissionYear) > 2030) {
         errors.admissionYear = 'Valid 4-digit admission year between 2018 and 2030 is required.';
@@ -479,7 +475,7 @@ export const CompleteProfilePage: React.FC = () => {
         const semNum = Number(selectedSemester);
         const normGuardianPhone = validatePhoneNumber(guardianContact, 'Guardian Phone', true).normalized || guardianContact.trim();
         updates.semester = semNum;
-        updates.section = selectedSection;
+        updates.section = toAcademicSectionLabelIfValid(selectedSection) || formatAcademicSectionLabel(ACADEMIC_SECTIONS[0]);
         updates.currentAcademicYear = selectedYear;
         updates.admissionYear = admissionYear ? Number(admissionYear) : new Date().getFullYear();
         updates.parentName = guardianName.trim();
@@ -512,7 +508,7 @@ export const CompleteProfilePage: React.FC = () => {
           departmentCode: effectiveChosenDept!.code,
           semester: sub.semester || 3,
           academicYear: sub.academicYear || (sub.semester ? `${Math.ceil(sub.semester / 2)}${Math.ceil(sub.semester / 2) === 1 ? 'st' : Math.ceil(sub.semester / 2) === 2 ? 'nd' : Math.ceil(sub.semester / 2) === 3 ? 'rd' : 'th'} Year` : '2nd Year'),
-          section: 'Section A',
+          section: formatAcademicSectionLabel(ACADEMIC_SECTIONS[0]),
           isApproved: true,
           assignedAt: new Date().toISOString()
         }));
@@ -810,10 +806,15 @@ export const CompleteProfilePage: React.FC = () => {
                       <option value="">-- Select Section --</option>
                       {availableSectionOptions.map(secName => (
                         <option key={secName} value={secName}>
-                          {secName.startsWith('Section') ? secName : `Section ${secName}`}
+                          {secName}
                         </option>
                       ))}
                     </select>
+                    {legacyInvalidSection && !selectedSection && !fieldErrors.section && (
+                      <p className="text-[11px] text-amber-700 mt-1 font-medium">
+                        Previously saved section (&ldquo;{legacyInvalidSection}&rdquo;) is no longer supported. Please select Section A or Section B.
+                      </p>
+                    )}
                     {fieldErrors.section && (
                       <p className="text-[11px] text-red-600 mt-1 font-medium">{fieldErrors.section}</p>
                     )}

@@ -28,6 +28,12 @@ import { UserProfile, Subject, SectionFacultyAssignment } from '../../types';
 import { resolveStudentAttendance, computeAttendanceAggregate } from '../../lib/attendanceCalculations';
 import { sanitizePhoneInput, validatePhoneNumber, handlePhoneKeyDown } from '../../lib/phoneValidation';
 import { getDerivedAcademicYear, normalizeSectionCode, getSectionAssignedSubjects } from '../../lib/subjectSync';
+import {
+  ACADEMIC_SECTIONS,
+  formatAcademicSectionLabel,
+  isValidAcademicSection,
+  toAcademicSectionLabelIfValid
+} from '../../lib/academicConstants';
 import { FacultySubjectSelectionModal } from '../dashboard/FacultySubjectSelectionModal';
 import { StudentFaceEnrollmentPanel } from '../biometric/StudentFaceEnrollmentPanel';
 
@@ -100,7 +106,9 @@ export const ProfileModule: React.FC = () => {
   const [assignedSemester, setAssignedSemester] = useState<number>(initialFacultySemester);
 
   // Requirement 3: Restrict Sections strictly to Section A and Section B
-  const initialFacultySection = currentUser.assignedSection === 'Section B' ? 'Section B' : 'Section A';
+  const initialFacultySection =
+    toAcademicSectionLabelIfValid(currentUser.assignedSection) ||
+    formatAcademicSectionLabel(ACADEMIC_SECTIONS[0]);
   const [assignedSection, setAssignedSection] = useState<string>(initialFacultySection);
 
   // Requirement 1: Subject Code-Based Course Selection
@@ -436,12 +444,13 @@ export const ProfileModule: React.FC = () => {
         updatedFields.currentAcademicYear = derived.yearLabel;
 
         // 3. Validate Section (Requirement 3): Restrict strictly to Section A and Section B
-        if (assignedSection !== 'Section A' && assignedSection !== 'Section B') {
+        if (!isValidAcademicSection(assignedSection)) {
           showNotification('error', 'Only Section A and Section B are permitted for teacher course assignments.');
           setIsSaving(false);
           return;
         }
-        updatedFields.assignedSection = assignedSection;
+        updatedFields.assignedSection =
+          toAcademicSectionLabelIfValid(assignedSection) || formatAcademicSectionLabel(ACADEMIC_SECTIONS[0]);
 
         // 4. Validate Subject Code and Assignment (Requirement 1)
         const enteredCode = subjectCodeInput.trim().toUpperCase();
@@ -1558,8 +1567,10 @@ export const ProfileModule: React.FC = () => {
                       onChange={e => setAssignedSection(e.target.value)}
                       className="w-full p-2 rounded-md border border-[#E2E8F0] bg-white text-slate-800 disabled:opacity-75 disabled:bg-slate-50 font-semibold text-xs"
                     >
-                      <option value="Section A">Section A</option>
-                      <option value="Section B">Section B</option>
+                      {ACADEMIC_SECTIONS.map(sec => {
+                        const label = formatAcademicSectionLabel(sec);
+                        return <option key={sec} value={label}>{label}</option>;
+                      })}
                     </select>
                   </div>
                 </div>

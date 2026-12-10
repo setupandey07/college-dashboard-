@@ -1,5 +1,11 @@
 import { UserProfile, UserRole, Subject, DepartmentInfo } from '../types';
 import { normalizeSectionCode, getSectionFacultyAssignment } from './subjectSync';
+import {
+  ACADEMIC_SECTIONS,
+  formatAcademicSectionLabel,
+  normalizeValidAcademicSection,
+  toAcademicSectionLabelIfValid
+} from './academicConstants';
 
 export interface SubjectAuthCheckResult {
   authorized: boolean;
@@ -320,20 +326,20 @@ export function getAuthorizedSectionsForSubject(
 ): string[] {
   if (!user || !role || !subject) return [];
 
-  const defaultSections = ['Section A', 'Section B', 'Section C', 'Section D'];
-  const baseSections = (allAvailableSections && allAvailableSections.length > 0)
-    ? allAvailableSections.map(s => {
-        const name = s.sectionName || s.name || '';
-        return name.startsWith('Section') ? name : `Section ${name}`;
-      })
+  const defaultSections = ACADEMIC_SECTIONS.map(formatAcademicSectionLabel);
+  const filteredAvailable = (allAvailableSections || [])
+    .map(s => toAcademicSectionLabelIfValid(s.sectionName || s.name || ''))
+    .filter((sec): sec is 'Section A' | 'Section B' => Boolean(sec));
+  const baseSections = filteredAvailable.length > 0
+    ? Array.from(new Set(filteredAvailable))
     : defaultSections;
 
-  // 1. Admin: Global access to all sections
+  // 1. Admin: Global access to all permitted sections (Section A & B)
   if (role === 'admin') {
     return baseSections;
   }
 
-  // 2. HOD: All sections for this departmental subject
+  // 2. HOD: All permitted sections for this departmental subject
   if (role === 'hod') {
     return baseSections;
   }
@@ -346,28 +352,31 @@ export function getAuthorizedSectionsForSubject(
     if (subject.sectionFaculty) {
       Object.entries(subject.sectionFaculty).forEach(([secKey, assignment]) => {
         if (assignment && assignment.facultyId === user.id) {
-          const norm = normalizeSectionCode(secKey);
-          authorized.add(`Section ${norm}`);
+          const norm = normalizeValidAcademicSection(secKey);
+          if (norm) authorized.add(formatAcademicSectionLabel(norm));
         }
       });
     }
 
     // B. Check user's assignedSection
     if (user.assignedSection) {
-      const userNorm = normalizeSectionCode(user.assignedSection);
-      const existing = subject.sectionFaculty ? (subject.sectionFaculty[userNorm] || subject.sectionFaculty[user.assignedSection]) : null;
-      if (!existing || existing.facultyId === user.id || !existing.facultyId) {
-        authorized.add(`Section ${userNorm}`);
+      const userNorm = normalizeValidAcademicSection(user.assignedSection);
+      if (userNorm) {
+        const existing = subject.sectionFaculty ? (subject.sectionFaculty[userNorm] || subject.sectionFaculty[user.assignedSection]) : null;
+        if (!existing || existing.facultyId === user.id || !existing.facultyId) {
+          authorized.add(formatAcademicSectionLabel(userNorm));
+        }
       }
     }
 
     // C. Check subject's designated section
     if (subject.section) {
       const subNorm = normalizeSectionCode(subject.section);
-      if (subNorm && subNorm !== 'ALL') {
-        const existing = subject.sectionFaculty ? (subject.sectionFaculty[subNorm] || subject.sectionFaculty[subject.section]) : null;
+      const validSubNorm = normalizeValidAcademicSection(subject.section);
+      if (subNorm && subNorm !== 'ALL' && validSubNorm) {
+        const existing = subject.sectionFaculty ? (subject.sectionFaculty[validSubNorm] || subject.sectionFaculty[subject.section]) : null;
         if (!existing || existing.facultyId === user.id || !existing.facultyId) {
-          authorized.add(`Section ${subNorm}`);
+          authorized.add(formatAcademicSectionLabel(validSubNorm));
         }
       }
     }
@@ -389,11 +398,11 @@ export function getAuthorizedSectionsForSubject(
 
     // Fallback if assigned to subject
     if (user.assignedSection) {
-      const norm = normalizeSectionCode(user.assignedSection);
-      return [`Section ${norm}`];
+      const norm = normalizeValidAcademicSection(user.assignedSection);
+      if (norm) return [formatAcademicSectionLabel(norm)];
     }
 
-    return ['Section A'];
+    return [formatAcademicSectionLabel(ACADEMIC_SECTIONS[0])];
   }
 
   return [];

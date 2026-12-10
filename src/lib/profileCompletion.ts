@@ -1,3 +1,5 @@
+import { isValidAcademicSection } from './academicConstants';
+
 export const PROFILE_COMPLETED_STORAGE_PREFIX = 'academiccore_profile_completed_';
 
 export function getProfileCompletedCacheKey(uid: string): string {
@@ -192,7 +194,7 @@ export function evaluateStudentProfileCompletion(
     normalized.departmentCode &&
       normalized.departmentCode !== 'UNASSIGNED' &&
       normalized.semester > 0 &&
-      normalized.section &&
+      isValidAcademicSection(normalized.section) &&
       normalized.phone
   );
 

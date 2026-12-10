@@ -25,6 +25,12 @@ import { getAllocatedSubjectsForTeacher } from '../../lib/subjectSecurity';
 import { fetchAllocatedSubjectsForTeacher, TIMETABLE_DAYS, normalizeTimetableSlots } from '../../services/firestore';
 import { getUnifiedStudents, getClassroomStudentCount } from '../../lib/studentCalculations';
 import { normalizeSectionCode } from '../../lib/subjectSync';
+import {
+  ACADEMIC_SECTIONS,
+  formatAcademicSectionLabel,
+  normalizeValidAcademicSection,
+  toAcademicSectionLabelIfValid
+} from '../../lib/academicConstants';
 import { FacultySubjectSelectionModal } from '../dashboard/FacultySubjectSelectionModal';
 
 interface AllocatedCoursesModuleProps {
@@ -95,35 +101,36 @@ export const AllocatedCoursesModule: React.FC<AllocatedCoursesModuleProps> = ({
     [students, users, departments]
   );
 
-  // Resolve sections taught for a given subject
+  // Resolve sections taught for a given subject (restricted strictly to Section A & B)
   const getSectionsForSubject = (sub: Subject): string[] => {
     const secSet = new Set<string>();
     if (Array.isArray(currentUser?.teachingAssignments)) {
       currentUser.teachingAssignments.forEach(ta => {
         if (ta.subjectId === sub.id || ta.subjectCode === sub.code) {
-          secSet.add(ta.section || 'Section A');
+          const valid = toAcademicSectionLabelIfValid(ta.section);
+          if (valid) secSet.add(valid);
         }
       });
     }
     if (sub.sectionFaculty) {
       Object.entries(sub.sectionFaculty).forEach(([secKey, assignment]) => {
         if (assignment?.facultyId === currentUser?.id) {
-          const norm = normalizeSectionCode(secKey);
-          if (norm && norm !== 'ALL') {
-            secSet.add(`Section ${norm}`);
+          const valid = normalizeValidAcademicSection(secKey);
+          if (valid) {
+            secSet.add(formatAcademicSectionLabel(valid));
           }
         }
       });
     }
     if (secSet.size === 0) {
-      const subSec = normalizeSectionCode(sub.section);
-      if (subSec && subSec !== 'ALL') {
-        secSet.add(`Section ${subSec}`);
+      const subValid = normalizeValidAcademicSection(sub.section);
+      if (subValid) {
+        secSet.add(formatAcademicSectionLabel(subValid));
       } else if (currentUser?.assignedSection) {
-        const userSec = normalizeSectionCode(currentUser.assignedSection);
-        secSet.add(`Section ${userSec || 'A'}`);
+        const userValid = normalizeValidAcademicSection(currentUser.assignedSection);
+        secSet.add(formatAcademicSectionLabel(userValid || ACADEMIC_SECTIONS[0]));
       } else {
-        secSet.add('Section A');
+        secSet.add(formatAcademicSectionLabel(ACADEMIC_SECTIONS[0]));
       }
     }
     return Array.from(secSet).sort();

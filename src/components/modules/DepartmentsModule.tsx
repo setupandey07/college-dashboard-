@@ -30,6 +30,11 @@ import { AcademicSection } from '../../services/firestore/sections';
 import { ClassDetailsModule } from './ClassDetailsModule';
 import { getSectionAssignedSubjects } from '../../lib/subjectSync';
 import {
+  ACADEMIC_SECTIONS,
+  formatAcademicSectionLabel,
+  toAcademicSectionLabelIfValid
+} from '../../lib/academicConstants';
+import {
   sanitizePhoneInput,
   validatePhoneNumber,
   handlePhoneKeyDown,
@@ -232,7 +237,7 @@ export const DepartmentsModule: React.FC<DepartmentsModuleProps> = ({ onNavigate
     }
     setEditingSection(null);
     setAcademicYear('2nd Year');
-    setSectionName('Section A');
+    setSectionName(formatAcademicSectionLabel(ACADEMIC_SECTIONS[0]));
     setRoomNumber('Room 204');
     setCapacity(60);
     setClassTeacherId('');
@@ -246,7 +251,7 @@ export const DepartmentsModule: React.FC<DepartmentsModuleProps> = ({ onNavigate
     }
     setEditingSection(sec);
     setAcademicYear(sec.academicYear || '2nd Year');
-    setSectionName(sec.sectionName === 'Section B' ? 'Section B' : 'Section A');
+    setSectionName(toAcademicSectionLabelIfValid(sec.sectionName) || formatAcademicSectionLabel(ACADEMIC_SECTIONS[0]));
     setRoomNumber(sec.roomNumber || '');
     setCapacity(sec.capacity || 60);
     setClassTeacherId(sec.classTeacherId || '');
@@ -260,8 +265,9 @@ export const DepartmentsModule: React.FC<DepartmentsModuleProps> = ({ onNavigate
       showNotification('error', 'Access Denied: You are not authorized to save classes in another department.');
       return;
     }
-    if (!sectionName.trim()) {
-      showNotification('error', 'Section is required.');
+    const validSectionLabel = toAcademicSectionLabelIfValid(sectionName);
+    if (!validSectionLabel) {
+      showNotification('error', 'Only Section A or Section B is permitted.');
       return;
     }
 
@@ -273,13 +279,13 @@ export const DepartmentsModule: React.FC<DepartmentsModuleProps> = ({ onNavigate
         await updateSection(editingSection.id, {
           academicYear,
           yearNumber: Number(academicYear.charAt(0)) || 1,
-          sectionName: sectionName.trim(),
+          sectionName: validSectionLabel,
           roomNumber: roomNumber.trim(),
           capacity: Number(capacity) || 60,
           classTeacherId: classTeacherId || undefined,
           classTeacherName: teacher ? teacher.name : undefined
         });
-        showNotification('success', `Class "${academicYear} - ${sectionName}" updated.`);
+        showNotification('success', `Class "${academicYear} - ${validSectionLabel}" updated.`);
       } else {
         await createSection({
           departmentId: selectedDeptForStructure.id,
@@ -287,14 +293,14 @@ export const DepartmentsModule: React.FC<DepartmentsModuleProps> = ({ onNavigate
           departmentName: selectedDeptForStructure.name,
           academicYear,
           yearNumber: Number(academicYear.charAt(0)) || 1,
-          sectionName: sectionName.trim(),
+          sectionName: validSectionLabel,
           roomNumber: roomNumber.trim(),
           capacity: Number(capacity) || 60,
           classTeacherId: classTeacherId || undefined,
           classTeacherName: teacher ? teacher.name : undefined,
           status: 'active'
         });
-        showNotification('success', `Class "${academicYear} - ${sectionName}" created under ${selectedDeptForStructure.code}.`);
+        showNotification('success', `Class "${academicYear} - ${validSectionLabel}" created under ${selectedDeptForStructure.code}.`);
       }
       setIsSectionModalOpen(false);
     } catch (err: any) {
@@ -1041,7 +1047,7 @@ export const DepartmentsModule: React.FC<DepartmentsModuleProps> = ({ onNavigate
 
                 <div className="flex items-center gap-1.5">
                   <span className="text-slate-500 font-semibold mr-1">Section:</span>
-                  {['all', 'Section A', 'Section B'].map(sec => (
+                  {['all', ...ACADEMIC_SECTIONS.map(formatAcademicSectionLabel)].map(sec => (
                     <button
                       key={sec}
                       type="button"
@@ -1339,8 +1345,10 @@ export const DepartmentsModule: React.FC<DepartmentsModuleProps> = ({ onNavigate
                     onChange={e => setSectionName(e.target.value)}
                     className="w-full px-3 py-2 bg-slate-50 border border-[#E2E8F0] rounded text-xs font-bold focus:bg-white"
                   >
-                    <option value="Section A">Section A</option>
-                    <option value="Section B">Section B</option>
+                    {ACADEMIC_SECTIONS.map(sec => {
+                      const label = formatAcademicSectionLabel(sec);
+                      return <option key={sec} value={label}>{label}</option>;
+                    })}
                   </select>
                 </div>
               </div>

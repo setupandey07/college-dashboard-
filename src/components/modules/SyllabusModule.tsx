@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useDeferredValue } from 'react';
 import { matchesSearchTokens, SearchSeedProps } from '../../lib/globalSearch';
 import { ModuleSearchInput } from '../common/ModuleSearchInput';
 import { SearchEmptyState } from '../common/SearchEmptyState';
+import { ACADEMIC_SECTIONS, normalizeValidAcademicSection } from '../../lib/academicConstants';
 import {
   BookOpenCheck,
   CheckCircle2,
@@ -377,28 +378,28 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({
       ? `${derivedYrNumber}${derivedYrNumber === 1 ? 'st' : derivedYrNumber === 2 ? 'nd' : derivedYrNumber === 3 ? 'rd' : 'th'} Year`
       : null;
 
-    // From sections database
+    // From sections database (restricted strictly to A & B)
     (sections || []).forEach(sec => {
       if (sec.status === 'inactive') return;
       if (filterDept !== 'all' && sec.departmentCode && sec.departmentCode.toUpperCase() !== filterDept.toUpperCase()) return;
       if (derivedYrLabel && sec.academicYear && sec.academicYear !== derivedYrLabel) return;
-      const clean = (sec.sectionName || '').replace(/^Section\s+/i, '').trim();
-      if (clean) secSet.add(clean);
+      const validSec = normalizeValidAcademicSection(sec.sectionName);
+      if (validSec) secSet.add(validSec);
     });
 
-    // From accessible subjects
+    // From accessible subjects (restricted strictly to A & B)
     (accessibleSubjects || []).forEach(sub => {
       const isDeptMatch = filterDept === 'all' ||
         sub.departmentCode?.toUpperCase() === filterDept.toUpperCase() ||
         (sub.department || '').toLowerCase().trim() === filterDept.toLowerCase().trim();
       if (!isDeptMatch) return;
       if (filterSem !== 'all' && sub.semester !== Number(filterSem)) return;
-      const clean = (sub.section || '').replace(/^Section\s+/i, '').trim();
-      if (clean && clean.toUpperCase() !== 'ALL') secSet.add(clean);
+      const validSec = normalizeValidAcademicSection(sub.section);
+      if (validSec) secSet.add(validSec);
     });
 
     if (secSet.size === 0) {
-      return ['A', 'B', 'C'];
+      return [...ACADEMIC_SECTIONS];
     }
     return Array.from(secSet).sort();
   }, [sections, accessibleSubjects, filterDept, filterSem]);
@@ -505,7 +506,7 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({
       setSubDept(sub.department);
       setSubYear(sub.year || Math.ceil((sub.semester || 1) / 2));
       setSubSemester(sub.semester || 1);
-      setSubSection(sub.section || 'A');
+      setSubSection(normalizeValidAcademicSection(sub.section) || ACADEMIC_SECTIONS[0]);
       setSubCredits(sub.credits || 3);
       setSubType(sub.type || 'theory');
       setSubFacultyId(sub.facultyId || '');
@@ -517,7 +518,7 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({
       setSubDept(departments[0]?.name || 'Computer Science & Engineering');
       setSubYear(3);
       setSubSemester(5);
-      setSubSection('A');
+      setSubSection(ACADEMIC_SECTIONS[0]);
       setSubCredits(4);
       setSubType('theory');
       setSubFacultyId(facultyUsers[0]?.id || '');
@@ -533,6 +534,12 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({
       return;
     }
 
+    const normalizedSubSection = normalizeValidAcademicSection(subSection);
+    if (!normalizedSubSection) {
+      showNotification('error', 'Only Section A or Section B is permitted.');
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const assignedFac = facultyUsers.find(f => f.id === subFacultyId);
@@ -545,7 +552,7 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({
           department: subDept,
           year: Number(subYear),
           semester: Number(subSemester),
-          section: subSection,
+          section: normalizedSubSection,
           credits: Number(subCredits),
           type: subType,
           facultyId: assignedFac?.id || currentUser?.id || 'faculty',
@@ -562,7 +569,7 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({
           department: subDept,
           year: Number(subYear),
           semester: Number(subSemester),
-          section: subSection,
+          section: normalizedSubSection,
           credits: Number(subCredits),
           type: subType,
           facultyId: assignedFac?.id || currentUser?.id || 'faculty',
@@ -2118,9 +2125,9 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({
                     onChange={e => setSubSection(e.target.value)}
                     className="w-full text-xs p-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] font-medium text-slate-900 focus:bg-white focus:ring-1 focus:ring-[#4F46E5]"
                   >
-                    <option value="A">Sec A</option>
-                    <option value="B">Sec B</option>
-                    <option value="C">Sec C</option>
+                    {ACADEMIC_SECTIONS.map(sec => (
+                      <option key={sec} value={sec}>Sec {sec}</option>
+                    ))}
                   </select>
                 </div>
 

@@ -4,6 +4,13 @@ import {
   evaluateStudentProfileCompletion,
   normalizeLegacyProfileFields,
 } from './profileCompletion';
+import {
+  ACADEMIC_SECTIONS,
+  formatAcademicSectionLabel,
+  isValidAcademicSection,
+  normalizeValidAcademicSection,
+  toAcademicSectionLabelIfValid,
+} from './academicConstants';
 
 test('normalizeLegacyProfileFields maps legacy department/branch and string semester cleanly', () => {
   const fromBranch = normalizeLegacyProfileFields({
@@ -92,4 +99,33 @@ test('evaluateStudentProfileCompletion handles incomplete/newly provisioned docs
     { isNewlyProvisioned: true }
   );
   assert.equal(newlyProvisionedNeverAutoComplete.isComplete, false);
+});
+
+test('ACADEMIC_SECTIONS strictly permits A and B and rejects C, D, or arbitrary sections', () => {
+  assert.deepEqual([...ACADEMIC_SECTIONS], ['A', 'B']);
+  assert.equal(normalizeValidAcademicSection('A'), 'A');
+  assert.equal(normalizeValidAcademicSection('  section b '), 'B');
+  assert.equal(normalizeValidAcademicSection('Sec. A'), 'A');
+  assert.equal(normalizeValidAcademicSection('Section C'), null);
+  assert.equal(normalizeValidAcademicSection('C'), null);
+  assert.equal(normalizeValidAcademicSection('D'), null);
+  assert.equal(normalizeValidAcademicSection(''), null);
+
+  assert.equal(isValidAcademicSection('Section A'), true);
+  assert.equal(isValidAcademicSection('Section B'), true);
+  assert.equal(isValidAcademicSection('Section C'), false);
+  assert.equal(toAcademicSectionLabelIfValid('b'), 'Section B');
+  assert.equal(toAcademicSectionLabelIfValid('Section C'), null);
+  assert.equal(formatAcademicSectionLabel('A'), 'Section A');
+
+  // Legacy unflagged student doc with 'Section C' must fail core section check safely
+  const legacySectionC = evaluateStudentProfileCompletion({
+    departmentCode: 'CSE',
+    semester: 3,
+    section: 'Section C',
+    phone: '9876543210',
+  });
+  assert.equal(legacySectionC.normalized.section, 'Section C');
+  assert.equal(legacySectionC.hasCoreStudentFields, false);
+  assert.equal(legacySectionC.isComplete, false);
 });
