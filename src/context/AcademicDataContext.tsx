@@ -2210,26 +2210,29 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
     const newNote: MasterNote = {
       ...noteData,
       id: `note-${Date.now()}`,
-      uploadedAt: new Date().toISOString()
+      uploadedAt: noteData.uploadedAt || new Date().toISOString()
     };
     setNotes(prev => [newNote, ...prev]);
     try {
       await firestoreSaveNote(newNote, currentUser?.name || 'Course Faculty', currentRole);
       return newNote;
     } catch (e) {
+      setNotes(prev => prev.filter(n => n.id !== newNote.id));
       console.error('Error saving note in Firestore:', e);
-      return newNote;
+      throw e;
     }
   };
 
   const updateNote = async (noteId: string, data: Partial<MasterNote>) => {
+    const previousNote = notes.find(n => n.id === noteId);
     setNotes(prev => prev.map(n => (n.id === noteId ? { ...n, ...data } : n)));
-    const target = notes.find(n => n.id === noteId);
-    if (target) {
+    if (previousNote) {
       try {
-        await firestoreSaveNote({ ...target, ...data } as MasterNote, currentUser?.name || 'Course Faculty', currentRole);
+        await firestoreSaveNote({ ...previousNote, ...data } as MasterNote, currentUser?.name || 'Course Faculty', currentRole);
       } catch (e) {
+        setNotes(prev => prev.map(n => (n.id === noteId ? previousNote : n)));
         console.error('Error updating note in Firestore:', e);
+        throw e;
       }
     }
   };

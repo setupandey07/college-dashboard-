@@ -134,7 +134,10 @@ function getOrInitializeAdminApp(env: Record<string, string | undefined>): App {
     env.VITE_FIREBASE_PROJECT_ID ||
     readDefaultProjectId();
 
-  const rawJson = env.FIREBASE_CREDENTIALS_JSON || env.FIREBASE_SERVICE_ACCOUNT_JSON;
+  const rawJson =
+    env.FIREBASE_CREDENTIALS_JSON ||
+    env.FIREBASE_SERVICE_ACCOUNT_JSON ||
+    env.FIREBASE_SERVICE_ACCOUNT_BASE64;
   if (rawJson && rawJson.trim()) {
     return initializeApp(
       {

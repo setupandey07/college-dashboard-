@@ -563,6 +563,29 @@ service cloud.firestore {
         )) ||
         (getUserRole() == 'faculty' && existing().uploadedBy == request.auth.uid)
       );
+
+      // 17a. Master Note OCR Chunks (Mirrors parent note visibility & write permissions)
+      match /chunks/{chunkId} {
+        allow read: if isSignedIn() && (
+          isAdmin() ||
+          get(/databases/$(database)/documents/notes/$(noteId)).data.visibility != 'department_only' ||
+          get(/databases/$(database)/documents/notes/$(noteId)).data.uploadedBy == request.auth.uid ||
+          (getUserDeptCode() != '' && (
+            get(/databases/$(database)/documents/notes/$(noteId)).data.departmentCode == getUserDeptCode() ||
+            get(/databases/$(database)/documents/notes/$(noteId)).data.department == getUserDeptCode()
+          ))
+        );
+
+        allow create, update, delete: if isAdmin() || (
+          (getUserRole() == 'hod' && (
+            get(/databases/$(database)/documents/notes/$(noteId)).data.departmentCode == getUserDeptCode() ||
+            get(/databases/$(database)/documents/notes/$(noteId)).data.department == getUserDeptCode()
+          )) ||
+          (getUserRole() == 'faculty' &&
+            get(/databases/$(database)/documents/notes/$(noteId)).data.uploadedBy == request.auth.uid
+          )
+        );
+      }
     }
 
     // 19. Accreditation Cycles Collection

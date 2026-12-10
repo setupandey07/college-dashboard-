@@ -49,8 +49,13 @@ import {
   MaterialType
 } from '../../types';
 import { uploadUnitNoteFile, deleteUnitNoteFile } from '../../services/storage';
-import { isSubjectOperationAuthorized, getAllocatedSubjectsForTeacher } from '../../lib/subjectSecurity';
+import {
+  isSubjectOperationAuthorized,
+  getAllocatedSubjectsForTeacher,
+} from '../../lib/subjectSecurity';
+
 import { SmartSyllabusUploadModal } from './SmartSyllabusUploadModal';
+import { SyllabusAiImportModal } from './SyllabusAiImportModal';
 
 const SUPPORTED_EXTENSIONS = ['pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx', 'png', 'jpg', 'jpeg', 'webp', 'txt'];
 const DANGEROUS_EXTENSIONS = ['exe', 'bat', 'cmd', 'sh', 'vbs', 'js', 'mjs', 'ts', 'py', 'apk', 'bin', 'msi', 'dll', 'com', 'scr'];
@@ -278,7 +283,8 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({
   const [isTopicModalOpen, setIsTopicModalOpen] = useState(false);
   const [activeUnitIdForTopic, setActiveUnitIdForTopic] = useState<string | null>(null);
   const [editingTopic, setEditingTopic] = useState<{ topic: SyllabusTopic; unitId: string } | null>(null);
-  const [isSmartUploadOpen, setIsSmartUploadOpen] = useState(false);
+const [isSmartUploadOpen, setIsSmartUploadOpen] = useState(false);
+const [isAiImportModalOpen, setIsAiImportModalOpen] = useState(false);
 
   const [notification, setNotification] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -1473,6 +1479,14 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({
                         </button>
                       )}
                       <button
+                        type="button"
+                        onClick={() => setIsAiImportModalOpen(true)}
+                        className="px-3.5 py-1.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer active:scale-95"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                        AI Import Syllabus
+                      </button>
+                      <button
                         onClick={() => openUnitModal()}
                         className="px-3.5 py-1.5 rounded bg-[#0F172A] hover:bg-slate-800 text-white font-semibold text-xs flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer active:scale-95"
                       >
@@ -1492,21 +1506,29 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({
                       This subject currently has no units or topics defined. Upload a syllabus image for automatic unit & topic extraction, or add units manually.
                     </p>
                     {canEditCoverage && (
-                      <div className="flex flex-wrap items-center justify-center gap-2.5">
-                        {canExtractSyllabus && (
-                          <button
-                            type="button"
-                            onClick={() => setIsSmartUploadOpen(true)}
-                            className="px-4 py-2 rounded bg-[#1B8B67] hover:bg-[#167557] text-white font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
-                          >
-                            <UploadCloud className="w-3.5 h-3.5" />
-                            Upload Syllabus Image
-                          </button>
-                        )}
-                        <button
+                  <div className="flex flex-wrap items-center justify-center gap-2.5">
+                    {canExtractSyllabus && (
+                      <button
+                        type="button"
+                        onClick={() => setIsSmartUploadOpen(true)}
+                        className="px-4 py-2 rounded bg-[#1B8B67] hover:bg-[#167557] text-white font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                      >
+                        <UploadCloud className="w-3.5 h-3.5" />
+                        Upload Syllabus Image
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setIsAiImportModalOpen(true)}
+                      className="px-3.5 py-2 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                      AI Import from Syllabus PDF/Image
+                    </button>
+                    <button
                           onClick={() => openUnitModal()}
                           className="px-3.5 py-2 rounded bg-[#0F172A] hover:bg-slate-800 text-white font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
-                        >
+                                              >
                           <Plus className="w-3.5 h-3.5 text-amber-400" />
                           Add First Unit
                         </button>
@@ -1713,35 +1735,45 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({
                                               )}
                                             </button>
 
-                                            {/* Topic Details: Title, Subunit, Hours, Description, Subtopics */}
-                                            <div className="flex-1 min-w-0 pr-2">
-                                              <div className="flex items-baseline flex-wrap gap-2">
-                                                {/* CRITICAL: NO line-through! Fully readable text before and after completion */}
-                                                <h5 className="font-semibold text-xs text-slate-900 leading-snug break-words">
-                                                  {topic.title}
-                                                </h5>
-                                                {topic.subunit && (
-                                                  <span className="inline-flex items-center text-[10px] font-semibold text-[#1B8B67] bg-[#EBF5EF] px-1.5 py-0.5 rounded border border-[#C6E4D2] shrink-0">
-                                                    {topic.subunit}
-                                                  </span>
-                                                )}
-                                                <span className="inline-flex items-center text-[10px] font-mono text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200/80 shrink-0">
-                                                  {topic.hours || 1} {topic.hours === 1 ? 'hr' : 'hrs'}
+
+                                          {/* Topic Details: Title, Subunit, Hours, Description, Subtopics, Source Page */}
+                                          <div className="flex-1 min-w-0 pr-2">
+                                            <div className="flex items-baseline flex-wrap gap-2">
+                                              <h5 className="font-semibold text-xs text-slate-900 leading-snug break-words">
+                                                {topic.title}
+                                              </h5>
+
+                                              {topic.subunit && (
+                                                <span className="inline-flex items-center text-[10px] font-semibold text-[#1B8B67] bg-[#EBF5EF] px-1.5 py-0.5 rounded border border-[#C6E4D2] shrink-0">
+                                                  {topic.subunit}
                                                 </span>
-                                              </div>
-                                              {topic.description && (
-                                                <p className="text-[11px] text-slate-500 mt-1 leading-relaxed break-words">
-                                                  {topic.description}
-                                                </p>
                                               )}
-                                              {Array.isArray(topic.subtopics) && topic.subtopics.length > 0 && (
-                                                <ul className="mt-1.5 pl-4 list-disc space-y-0.5 text-[11px] text-slate-600">
-                                                  {topic.subtopics.map((st, stIdx) => (
-                                                    <li key={stIdx}>{st}</li>
-                                                  ))}
-                                                </ul>
+
+                                              <span className="inline-flex items-center text-[10px] font-mono text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200/80 shrink-0">
+                                                {topic.hours || 1} {topic.hours === 1 ? 'hr' : 'hrs'}
+                                              </span>
+
+                                              {topic.sourcePage && (
+                                                <span className="text-[10px] text-indigo-600 bg-indigo-50 px-1.5 py-0.5 rounded font-mono">
+                                                  p.{topic.sourcePage}
+                                                </span>
                                               )}
                                             </div>
+
+                                            {topic.description && (
+                                              <p className="text-[11px] text-slate-500 mt-1 leading-relaxed break-words">
+                                                {topic.description}
+                                              </p>
+                                            )}
+
+                                            {Array.isArray(topic.subtopics) && topic.subtopics.length > 0 && (
+                                              <ul className="mt-1.5 pl-4 list-disc space-y-0.5 text-[11px] text-slate-600">
+                                                {topic.subtopics.map((st, stIdx) => (
+                                                  <li key={stIdx}>{st}</li>
+                                                ))}
+                                              </ul>
+                                            )}
+                                          </div>
                                           </div>
 
                                           {/* Right side: 3-State Status Selector / Badge & Actions */}
@@ -1771,6 +1803,7 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({
                                                   <option value="in_progress">In Progress</option>
                                                   <option value="completed">Completed</option>
                                                 </select>
+
                                                 {topicStatus === 'completed' && topic.completionDate && (
                                                   <span className="hidden md:inline text-[10px] font-medium text-emerald-700 font-mono">
                                                     {topic.completionDate}
@@ -1811,6 +1844,7 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({
                                                 >
                                                   <Edit2 className="w-3.5 h-3.5" />
                                                 </button>
+
                                                 <button
                                                   type="button"
                                                   onClick={() => setDeleteConfirmId({ type: 'topic', id: topic.id, parentId: unit.id })}
@@ -2756,6 +2790,21 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({
           onSaveSyllabus={handleSaveSmartSyllabus}
         />
       )}
+
+      {/* AI Syllabus Import & Editable Review Modal */}
+      <SyllabusAiImportModal
+        isOpen={isAiImportModalOpen}
+        onClose={() => setIsAiImportModalOpen(false)}
+        accessibleSubjects={accessibleSubjects}
+        initialSubjectId={activeSubject?.id}
+        onPublished={(subjectId, summary) => {
+          setSelectedSubjectId(subjectId);
+          showNotification(
+            'success',
+            `Published ${summary.unitCount} unit(s) and ${summary.topicCount} topic(s) to Syllabus Coverage.`
+          );
+        }}
+      />
     </div>
   );
 };

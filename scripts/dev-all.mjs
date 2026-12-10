@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -93,7 +94,34 @@ if (!existsSync(BACKEND_DIR)) {
   process.exit(1);
 }
 
-process.stdout.write('[LAUNCHER] Starting AcademicCore full stack (Frontend :3000 + Face Engine :8000)...\n');
+function isPortListening(port, host = '127.0.0.1') {
+  return new Promise((resolve) => {
+    const socket = net.createConnection({ port, host });
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once('error', () => {
+      socket.destroy();
+      resolve(false);
+    });
+  });
+}
+
+process.stdout.write('[LAUNCHER] Starting AcademicCore full stack (Frontend :3000 + API :3001 + Face Engine :8000)...\n');
+
+const apiAlreadyRunning = await isPortListening(3001, '127.0.0.1');
+if (apiAlreadyRunning) {
+  process.stdout.write('[DEV-API] Port 3001 is already listening; skipping duplicate API startup.\n');
+} else {
+  const apiArgs = isWindows ? ['/d', '/s', '/c', 'npm run dev:api'] : ['run', 'dev:api'];
+  startService(
+    '[DEV-API]',
+    isWindows ? process.env.ComSpec || 'cmd.exe' : 'npm',
+    apiArgs,
+    { cwd: ROOT_DIR, shell: false }
+  );
+}
 
 startService(
   '[FACE-ENGINE]',

@@ -139,6 +139,14 @@ const AccessRestrictedNotice: React.FC<{ message: string }> = ({ message }) => (
   </div>
 );
 
+const DevFacultyGeminiTestPage = import.meta.env.DEV
+  ? React.lazy(() =>
+      import('./components/dev/FacultyGeminiTestPage').then((m) => ({
+        default: m.FacultyGeminiTestPage,
+      }))
+    )
+  : null;
+
 const AppContent: React.FC = () => {
   const { authState, effectiveRole, actualRole, currentUser, firebaseUser } = useAuth();
   const [currentTab, setCurrentTab] = useState<NavTab>('dashboard');
@@ -283,6 +291,27 @@ const AppContent: React.FC = () => {
       <Suspense fallback={<ModuleLoadingFallback fullScreen />}>
         <CompleteProfilePage />
       </Suspense>
+    );
+  }
+
+  // Dev-only isolated Gemini Document Intelligence test utility (/dev/ai-test)
+  if (
+    import.meta.env.DEV &&
+    DevFacultyGeminiTestPage &&
+    typeof window !== 'undefined' &&
+    window.location.pathname === '/dev/ai-test'
+  ) {
+    return (
+      <React.Suspense
+        fallback={
+          <VerifyingScreen
+            message="Loading Dev AI Test Utility..."
+            subMessage="Initializing isolated syllabus intelligence test view..."
+          />
+        }
+      >
+        <DevFacultyGeminiTestPage />
+      </React.Suspense>
     );
   }
 

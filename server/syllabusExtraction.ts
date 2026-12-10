@@ -1,6 +1,7 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import { AiTimeoutError, withTimeout } from './aiTimeout.ts';
 
+const SYLLABUS_VISION_MODEL = 'gemini-3.5-flash-lite';
 export const SYLLABUS_GEMINI_TIMEOUT_MS = 45_000;
 
 export interface ExtractedTopicItem {
@@ -331,7 +332,7 @@ Extract the syllabus into clean, well-structured JSON:
     const ai = new GoogleGenAI({ apiKey: resolvedApiKey });
     const response = await withTimeout(
       ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: SYLLABUS_VISION_MODEL,
         contents: [
           {
             role: 'user',
@@ -437,7 +438,40 @@ Extract the syllabus into clean, well-structured JSON:
         }
       };
     }
-    console.error('[SyllabusExtraction] Gemini Vision processing failed.');
+    console.error('[SyllabusExtraction] Gemini Vision processing failed:', {
+      model: SYLLABUS_VISION_MODEL,
+      status: Number(err?.status) || err?.statusCode || undefined,
+      code: err?.code || err?.statusText || undefined,
+      message: typeof err?.message === 'string' ? err.message.slice(0, 300) : 'Unknown error'
+    });
+    const upstreamStatus = Number(err?.status) || 502;
+    if (upstreamStatus === 429) {
+      return {
+        statusCode: 429,
+        body: {
+          ok: false,
+          error: 'AI vision rate limit reached. Please wait a moment and try again.'
+        }
+      };
+    }
+    if (upstreamStatus === 503) {
+      return {
+        statusCode: 503,
+        body: {
+          ok: false,
+          error: 'AI vision model is temporarily busy (503). Please try again in a moment.'
+        }
+      };
+    }
+    if (upstreamStatus === 404) {
+      return {
+        statusCode: 502,
+        body: {
+          ok: false,
+          error: `Configured AI vision model (${SYLLABUS_VISION_MODEL}) is unavailable for this API key.`
+        }
+      };
+    }
     return {
       statusCode: 502,
       body: {

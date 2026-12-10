@@ -1,4 +1,11 @@
-import React, { useState, useMemo, useDeferredValue, useEffect } from 'react';
+import React, {
+  useState,
+  useMemo,
+  useDeferredValue,
+  useEffect,
+  useRef,
+} from 'react';
+
 import { matchesSearchTokens, SearchSeedProps } from '../../lib/globalSearch';
 import { ModuleSearchInput } from '../common/ModuleSearchInput';
 import { SearchEmptyState } from '../common/SearchEmptyState';
@@ -27,11 +34,26 @@ import {
   UserCheck,
   ShieldCheck,
   ChevronRight,
-  BookMarked
+  BookMarked,
+  ScanText,
+  Loader2,
+  RotateCcw,
+  XCircle
 } from 'lucide-react';
 import { useAcademicData } from '../../context/AcademicDataContext';
 import { useAuth } from '../../context/AuthContext';
-import { MasterNote, AcademicBatch, MaterialType } from '../../types';
+import { MasterNote, AcademicBatch, MaterialType, NoteOcrChunk } from '../../types';
+import {
+  uploadAcademicFile,
+  openAcademicDocument,
+  cleanupUnusedAcademicFile,
+} from '../../services/storage/supabaseStorage';
+import { runNoteOcr, type OcrProgress } from '../../services/ocr/ocrService';
+import {
+  fetchNoteChunks,
+  searchChunksInMemory,
+  type ChunkSearchMatch,
+} from '../../services/firestore/noteChunks';
 
 const MATERIAL_TYPES: MaterialType[] = [
   'Lecture Notes',
@@ -192,7 +214,147 @@ export const MasterNotesModule: React.FC<SearchSeedProps> = ({
     setSelectedSubjectId('all');
   };
 
-  // Filtered Notes based on real database queries
+  // OCR & Content Search State
+  const ocrControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const [ocrProgressByNote, setOcrProgressByNote] = useState<Record<string, OcrProgress>>({});
+  const [chunkSearchMatches, setChunkSearchMatches] = useState<Record<string, ChunkSearchMatch>>({});
+  const [isSearchingContent, setIsSearchingContent] = useState(false);
+  const [viewingNoteChunks, setViewingNoteChunks] = useState<NoteOcrChunk[]>([]);
+  const [isLoadingViewingChunks, setIsLoadingViewingChunks] = useState(false);
+
+  const STALE_OCR_MS = 10 * 60 * 1000;
+  const isNoteOcrStale = (note: MasterNote): boolean => {
+    if (note.ocrStatus !== 'processing') return false;
+    if (ocrControllersRef.current.has(note.id)) return false;
+    if (!note.ocrStartedAt) return true;
+    const startedMs = Date.parse(note.ocrStartedAt);
+    return Number.isNaN(startedMs) || Date.now() - startedMs > STALE_OCR_MS;
+  };
+
+  // Abort any in-flight browser OCR workers on unmount.
+  useEffect(() => {
+    const controllers = ocrControllersRef.current;
+    return () => {
+      controllers.forEach((ctrl) => ctrl.abort());
+      controllers.clear();
+    };
+  }, []);
+
+  // Keep viewingNote synced with live Firestore updates (e.g. OCR status/completion).
+  useEffect(() => {
+    if (!viewingNote) return;
+    const latest = notes.find((n) => n.id === viewingNote.id);
+    if (latest && latest !== viewingNote) {
+      setViewingNote(latest);
+    }
+  }, [notes, viewingNote]);
+
+  // Load OCR chunks for the Inspect modal when opened.
+  useEffect(() => {
+    if (!viewingNote || viewingNote.ocrStatus !== 'completed' || !viewingNote.ocrChunkCount) {
+      setViewingNoteChunks([]);
+      setIsLoadingViewingChunks(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsLoadingViewingChunks(true);
+    fetchNoteChunks(viewingNote)
+      .then((chunks) => {
+        if (!cancelled) setViewingNoteChunks(chunks);
+      })
+      .catch(() => {
+        if (!cancelled) setViewingNoteChunks([]);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingViewingChunks(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [viewingNote?.id, viewingNote?.ocrStatus, viewingNote?.ocrRunId, viewingNote?.ocrChunkCount]);
+
+  // Cached client-side keyword search across OCR chunks when searchQuery >= 2 chars.
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (trimmed.length < 2) {
+      setChunkSearchMatches({});
+      setIsSearchingContent(false);
+      return;
+    }
+
+    let cancelled = false;
+    const candidates = notes.filter((n) => {
+      if (selectedDeptCode !== 'all' && n.departmentCode?.toUpperCase() !== selectedDeptCode.toUpperCase()) {
+        return false;
+      }
+      if (selectedBatchId !== 'all') {
+        const batchObj = batches.find((b) => b.id === selectedBatchId);
+        if (n.batchId !== selectedBatchId && n.batch !== batchObj?.name) {
+          return false;
+        }
+      }
+      if (selectedYear !== 'all' && n.year !== Number(selectedYear)) return false;
+      if (selectedSemester !== 'all' && n.semester !== Number(selectedSemester)) return false;
+      if (selectedSubjectId !== 'all' && n.subjectId !== selectedSubjectId && n.subjectCode !== selectedSubjectId) {
+        return false;
+      }
+      if (selectedMaterialType !== 'all' && n.materialType !== selectedMaterialType) return false;
+      return n.ocrStatus === 'completed' && (n.ocrChunkCount || 0) > 0;
+    });
+
+    if (candidates.length === 0) {
+      setChunkSearchMatches({});
+      setIsSearchingContent(false);
+      return;
+    }
+
+    setIsSearchingContent(true);
+    const runSearch = async () => {
+      const nextMatches: Record<string, ChunkSearchMatch> = {};
+      const CONCURRENCY = 4;
+      for (let i = 0; i < candidates.length; i += CONCURRENCY) {
+        if (cancelled) return;
+        const slice = candidates.slice(i, i + CONCURRENCY);
+        await Promise.all(
+          slice.map(async (note) => {
+            try {
+              const chunks = await fetchNoteChunks(note);
+              if (cancelled) return;
+              const match = searchChunksInMemory(note.id, chunks, trimmed);
+              if (match) {
+                nextMatches[note.id] = match;
+              }
+            } catch {
+              // Ignore individual note chunk read errors (e.g. restricted visibility)
+            }
+          })
+        );
+      }
+      if (!cancelled) {
+        setChunkSearchMatches(nextMatches);
+        setIsSearchingContent(false);
+      }
+    };
+
+    void runSearch();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    searchQuery,
+    notes,
+    batches,
+    selectedDeptCode,
+    selectedBatchId,
+    selectedYear,
+    selectedSemester,
+    selectedSubjectId,
+    selectedMaterialType,
+  ]);
+
+  // Filtered Notes based on real database queries + cached OCR chunk matches
   const filteredNotes = useMemo(() => {
     return notes.filter(n => {
       // Cascading Dept filter
@@ -222,8 +384,8 @@ export const MasterNotesModule: React.FC<SearchSeedProps> = ({
       if (selectedMaterialType !== 'all' && n.materialType !== selectedMaterialType) {
         return false;
       }
-      // Text Search (multi-word token match)
-      return matchesSearchTokens(deferredSearchQuery, [
+      // Text Search (metadata + OCR snippet + cached OCR chunk matches)
+      const matchesMetadata = matchesSearchTokens(deferredSearchQuery, [
         n.title,
         n.description,
         n.unitOrTopic,
@@ -231,10 +393,26 @@ export const MasterNotesModule: React.FC<SearchSeedProps> = ({
         n.subjectCode,
         n.uploadedByName,
         n.departmentCode,
-        n.materialType
+        n.materialType,
+        n.ocrSnippet,
       ]);
+
+      const matchesChunks = Boolean(chunkSearchMatches[n.id]);
+
+      return matchesMetadata || matchesChunks;
     });
-  }, [notes, selectedDeptCode, selectedBatchId, selectedYear, selectedSemester, selectedSubjectId, selectedMaterialType, deferredSearchQuery, batches]);
+  }, [
+    notes,
+    selectedDeptCode,
+    selectedBatchId,
+    selectedYear,
+    selectedSemester,
+    selectedSubjectId,
+    selectedMaterialType,
+    deferredSearchQuery,
+    batches,
+    chunkSearchMatches,
+  ]);
 
   // Upload/Edit Form State
   const [formTitle, setFormTitle] = useState('');
@@ -249,6 +427,9 @@ export const MasterNotesModule: React.FC<SearchSeedProps> = ({
   const [formFileUrl, setFormFileUrl] = useState('');
   const [formFileName, setFormFileName] = useState('');
   const [formVisibility, setFormVisibility] = useState<'college_wide' | 'department_only'>('college_wide');
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [isUploading, setIsUploading] = useState(false);
+  const [downloadingNoteId, setDownloadingNoteId] = useState<string | null>(null);
 
   const openCreateNoteModal = () => {
     setEditingNote(null);
@@ -265,10 +446,14 @@ export const MasterNotesModule: React.FC<SearchSeedProps> = ({
     setFormFileName('');
     setFormVisibility('college_wide');
     setIsUploadModalOpen(true);
+    setSelectedFile(null);
+    setFormFileUrl('');
+    setFormFileName('');
   };
 
   const openEditNoteModal = (note: MasterNote) => {
     setEditingNote(note);
+    setSelectedFile(null);
     setFormTitle(note.title);
     setFormDescription(note.description);
     setFormDeptCode(note.departmentCode);
@@ -284,16 +469,108 @@ export const MasterNotesModule: React.FC<SearchSeedProps> = ({
     setIsUploadModalOpen(true);
   };
 
-  const handleSaveNote = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!formTitle.trim() || !formUnitOrTopic.trim()) {
-      showNotification('error', 'Note title and unit/topic are required.');
+  const startOcrForNote = async (note: MasterNote, file?: File | null) => {
+    if (!note.storagePath?.trim()) return;
+    if (ocrControllersRef.current.has(note.id)) return;
+
+    const controller = new AbortController();
+    ocrControllersRef.current.set(note.id, controller);
+
+    try {
+      await runNoteOcr({
+        note,
+        file,
+        signal: controller.signal,
+        onProgress: (progress) => {
+          setOcrProgressByNote((prev) => ({ ...prev, [note.id]: progress }));
+        },
+      });
+      showNotification('success', `Text extracted & indexed for "${note.title}".`);
+    } catch (err: any) {
+      if (err?.name !== 'AbortError' && !controller.signal.aborted) {
+        showNotification(
+          'error',
+          `OCR failed for "${note.title}": ${err?.message || 'Unknown error'}. Document remains downloadable.`
+        );
+      }
+    } finally {
+      ocrControllersRef.current.delete(note.id);
+      setOcrProgressByNote((prev) => {
+        const next = { ...prev };
+        delete next[note.id];
+        return next;
+      });
+    }
+  };
+
+  const cancelOcrForNote = (noteId: string) => {
+    ocrControllersRef.current.get(noteId)?.abort();
+  };
+
+  const handleDownloadNote = async (note: MasterNote) => {
+    if (downloadingNoteId === note.id) return;
+    setDownloadingNoteId(note.id);
+    try {
+      await openAcademicDocument(note);
+    } catch (err: any) {
+      showNotification('error', err?.message || 'Failed to open or download document.');
+    } finally {
+      setDownloadingNoteId(null);
+    }
+  };
+
+const handleSaveNote = async (e: React.FormEvent) => {
+  e.preventDefault();
+  if (isUploading) return;
+
+  if (!formTitle.trim() || !formUnitOrTopic.trim()) {
+    showNotification('error', 'Note title and unit/topic are required.');
+    return;
+  }
+
+  if (!currentUser) {
+    showNotification('error', 'Please log in before uploading.');
+    return;
+  }
+
+  if (!editingNote && !selectedFile) {
+    showNotification('error', 'Please select a PDF, JPG, or PNG file to upload.');
+    return;
+  }
+
+  if (selectedFile) {
+    const allowedTypes = ['application/pdf', 'image/jpeg', 'image/png'];
+    if (!allowedTypes.includes(selectedFile.type)) {
+      showNotification('error', 'Only PDF, JPG, and PNG files are supported.');
       return;
     }
+    if (selectedFile.size > 50 * 1024 * 1024) {
+      showNotification('error', 'File size must not exceed 50 MB.');
+      return;
+    }
+  }
 
+  setIsUploading(true);
+  const previousStoragePath = editingNote?.storagePath || '';
+  let newlyUploadedPath: string | null = null;
+
+  try {
     const selectedDept = departments.find(d => d.code === formDeptCode);
     const selectedSub = subjects.find(s => s.id === formSubjectId);
     const selectedBatchObj = batches.find(b => b.name === formBatch);
+
+    // Upload a new file only if the user selected one.
+    let uploadedStoragePath = previousStoragePath;
+
+    if (selectedFile) {
+      const uploadResult = await uploadAcademicFile({
+        file: selectedFile,
+        departmentCode: formDeptCode,
+      });
+
+      newlyUploadedPath = uploadResult.path;
+      uploadedStoragePath = uploadResult.path;
+    }
 
     const notePayload: Omit<MasterNote, 'id'> = {
       title: formTitle.trim(),
@@ -310,41 +587,73 @@ export const MasterNotesModule: React.FC<SearchSeedProps> = ({
       subjectName: selectedSub?.name || 'General Academic Topic',
       unitOrTopic: formUnitOrTopic.trim(),
       materialType: formMaterialType,
-      fileUrl: formFileUrl.trim() || 'https://academiccore.edu/repository/notes-preview.pdf',
-      fileName: formFileName.trim() || `${formTitle.trim().replace(/\s+/g, '_')}.pdf`,
-      fileSize: '2.4 MB',
-      // Authenticated User Tracking (strictly no manual spoofing)
+
+      // Keep legacy URLs only when not replacing with a private Supabase upload.
+      fileUrl: selectedFile ? '' : (editingNote?.fileUrl || ''),
+      fileName: selectedFile?.name || editingNote?.fileName || '',
+      fileSize: selectedFile
+        ? `${(selectedFile.size / (1024 * 1024)).toFixed(2)} MB`
+        : editingNote?.fileSize || '',
+      fileType: selectedFile?.type || editingNote?.fileType || '',
+      storagePath: uploadedStoragePath,
+
       uploadedBy: editingNote ? editingNote.uploadedBy : currentUser.id,
       uploadedByName: editingNote ? editingNote.uploadedByName : currentUser.name,
       uploadedByEmail: editingNote ? editingNote.uploadedByEmail : currentUser.email,
       uploadedByRole: editingNote ? editingNote.uploadedByRole : currentRole,
       uploadedAt: editingNote ? editingNote.uploadedAt : new Date().toISOString(),
-      visibility: formVisibility
+      visibility: formVisibility,
     };
 
-    try {
-      if (editingNote) {
-        await updateNote(editingNote.id, notePayload);
-        showNotification('success', `Material "${formTitle}" updated successfully!`);
-      } else {
-        await createNote(notePayload);
-        showNotification('success', `Material "${formTitle}" uploaded to college repository!`);
-      }
-      setIsUploadModalOpen(false);
-    } catch (err: any) {
-      showNotification('error', err?.message || 'Failed to save note to repository.');
-    }
-  };
+        if (editingNote) {
+      await updateNote(editingNote.id, notePayload);
 
-  const handleDeleteNote = async (noteId: string) => {
-    setDeleteConfirmNoteId(null);
-    try {
-      await deleteNote(noteId);
-      showNotification('success', 'Material removed from repository.');
-    } catch (err: any) {
-      showNotification('error', err?.message || 'Failed to delete material.');
+      if (newlyUploadedPath && previousStoragePath && previousStoragePath !== newlyUploadedPath) {
+        void cleanupUnusedAcademicFile(previousStoragePath);
+      }
+
+      showNotification('success', `Material "${formTitle}" updated successfully!`);
+
+      if (selectedFile && newlyUploadedPath) {
+        const updatedNote: MasterNote = {
+          ...editingNote,
+          ...notePayload,
+        };
+        void startOcrForNote(updatedNote, selectedFile);
+      }
+    } else {
+      const createdNote = await createNote(notePayload);
+
+      showNotification('success', `Material "${formTitle}" uploaded to college repository!`);
+
+      if (selectedFile && newlyUploadedPath) {
+        void startOcrForNote(createdNote, selectedFile);
+      }
     }
-  };
+
+    setIsUploadModalOpen(false);
+    setSelectedFile(null);
+  } catch (err: any) {
+    if (newlyUploadedPath && newlyUploadedPath !== previousStoragePath) {
+      void cleanupUnusedAcademicFile(newlyUploadedPath);
+    }
+
+    showNotification('error', err?.message || 'Failed to save note to repository.');
+  } finally {
+    setIsUploading(false);
+  }
+};
+
+const handleDeleteNote = async (noteId: string) => {
+  try {
+    await deleteNote(noteId);
+    setDeleteConfirmNoteId(null);
+    showNotification('success', 'Material removed from repository.');
+  } catch (err: any) {
+    showNotification('error', err?.message || 'Failed to delete material.');
+  }
+};
+
 
   // Batch Form State
   const [batchName, setBatchName] = useState('');
@@ -734,6 +1043,61 @@ export const MasterNotesModule: React.FC<SearchSeedProps> = ({
                         </p>
                       )}
 
+                      {/* OCR Status & Content Search Match */}
+                      {(() => {
+                        const activeProgress = ocrProgressByNote[note.id];
+                        const contentMatch = searchQuery.trim().length >= 2 ? chunkSearchMatches[note.id] : undefined;
+                        const stale = isNoteOcrStale(note);
+
+                        return (
+                          <>
+                            {activeProgress ? (
+                              <div className="px-2 py-1 rounded bg-indigo-50 border border-indigo-200 text-[10px] text-indigo-700 flex items-center justify-between gap-1.5">
+                                <span className="flex items-center gap-1 truncate">
+                                  <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                                  <span className="truncate">{activeProgress.message}</span>
+                                </span>
+                                {canEdit && (
+                                  <button
+                                    type="button"
+                                    onClick={() => cancelOcrForNote(note.id)}
+                                    className="text-red-600 hover:underline font-semibold shrink-0 cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                )}
+                              </div>
+                            ) : note.ocrStatus === 'completed' ? (
+                              <div className="flex items-center gap-1.5 text-[10px] text-emerald-700">
+                                <ScanText className="w-3 h-3 shrink-0" />
+                                <span>
+                                  OCR Indexed{note.ocrPageCount ? ` • ${note.ocrPageCount}p` : ''}
+                                </span>
+                              </div>
+                            ) : stale ? (
+                              <div className="flex items-center gap-1 text-[10px] text-amber-700">
+                                <AlertTriangle className="w-3 h-3 shrink-0" />
+                                <span>OCR interrupted (retry in Inspect)</span>
+                              </div>
+                            ) : note.ocrStatus === 'failed' ? (
+                              <div className="flex items-center gap-1 text-[10px] text-red-600">
+                                <XCircle className="w-3 h-3 shrink-0" />
+                                <span>OCR failed (file still downloadable)</span>
+                              </div>
+                            ) : null}
+
+                            {contentMatch && (
+                              <div className="p-2 rounded bg-amber-50 border border-amber-200 text-[10px] text-amber-900 space-y-0.5">
+                                <div className="font-bold">
+                                  Matched in text (p. {contentMatch.pageNumbers.slice(0, 3).join(', ')}{contentMatch.pageNumbers.length > 3 ? '…' : ''})
+                                </div>
+                                <p className="line-clamp-2 text-amber-800">{contentMatch.snippet}</p>
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
+
                       {/* Author / Timestamp */}
                       <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[10px] text-slate-500">
                         <div className="flex items-center gap-1 truncate max-w-[170px]" title={note.uploadedByName}>
@@ -759,15 +1123,15 @@ export const MasterNotesModule: React.FC<SearchSeedProps> = ({
                       </button>
 
                       <div className="flex items-center gap-1.5">
-                        <a
-                          href={note.fileUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="px-2.5 py-1.5 rounded-md bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-[#4F46E5] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadNote(note)}
+                          disabled={downloadingNoteId === note.id}
+                          className="px-2.5 py-1.5 rounded-md bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-[#4F46E5] font-semibold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           <Download className="w-3.5 h-3.5" />
-                          <span>Download</span>
-                        </a>
+                          <span>{downloadingNoteId === note.id ? 'Opening...' : 'Download'}</span>
+                        </button>
 
                         {canEdit && (
                           <>
@@ -987,6 +1351,105 @@ export const MasterNotesModule: React.FC<SearchSeedProps> = ({
                 </div>
               </div>
 
+              {/* OCR Status & Extracted Text Preview */}
+              {viewingNote.storagePath && (
+                <div className="p-3 rounded border border-[#E2E8F0] bg-[#F8FAFC] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <ScanText className="w-3.5 h-3.5 text-indigo-600" />
+                      <span className="text-[11px] font-bold text-slate-800 uppercase tracking-wide">
+                        Document OCR & Search Index
+                      </span>
+                    </div>
+
+                    {canModifyNote(viewingNote) && (
+                      ocrProgressByNote[viewingNote.id] ? (
+                        <button
+                          type="button"
+                          onClick={() => cancelOcrForNote(viewingNote.id)}
+                          className="px-2 py-1 rounded text-[11px] font-semibold bg-red-50 text-red-700 border border-red-200 hover:bg-red-100 flex items-center gap-1 cursor-pointer"
+                        >
+                          <XCircle className="w-3 h-3" />
+                          <span>Cancel OCR</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void startOcrForNote(viewingNote)}
+                          disabled={viewingNote.ocrStatus === 'processing' && !isNoteOcrStale(viewingNote)}
+                          className="px-2 py-1 rounded text-[11px] font-semibold bg-white text-indigo-700 border border-indigo-200 hover:bg-indigo-50 flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>
+                            {viewingNote.ocrStatus === 'completed'
+                              ? 'Re-run OCR'
+                              : isNoteOcrStale(viewingNote) || viewingNote.ocrStatus === 'failed'
+                                ? 'Retry OCR'
+                                : 'Extract Text'}
+                          </span>
+                        </button>
+                      )
+                    )}
+                  </div>
+
+                  {ocrProgressByNote[viewingNote.id] ? (
+                    <div className="text-[11px] text-indigo-700 flex items-center gap-1.5">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      <span>{ocrProgressByNote[viewingNote.id].message}</span>
+                    </div>
+                  ) : (
+                    <div className="text-[11px] text-slate-600 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-slate-800">
+                          Status:{' '}
+                          {isNoteOcrStale(viewingNote)
+                            ? 'Interrupted (Stale)'
+                            : viewingNote.ocrStatus || 'Not indexed'}
+                        </span>
+                        {viewingNote.ocrSourceType && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-200/70 text-[10px] font-mono">
+                            {viewingNote.ocrSourceType}
+                          </span>
+                        )}
+                        {viewingNote.ocrPageCount ? (
+                          <span className="text-[10px] text-slate-500">
+                            {viewingNote.ocrPageCount} page{viewingNote.ocrPageCount === 1 ? '' : 's'} • {viewingNote.ocrChunkCount || 0} chunks
+                          </span>
+                        ) : null}
+                      </div>
+
+                      {viewingNote.ocrError && (
+                        <p className="text-[11px] text-red-600">{viewingNote.ocrError}</p>
+                      )}
+
+                      {isLoadingViewingChunks ? (
+                        <p className="text-[11px] text-slate-400">Loading extracted text...</p>
+                      ) : viewingNoteChunks.length > 0 ? (
+                        <div className="max-h-60 overflow-y-auto p-2.5 rounded bg-white border border-slate-200 text-[11px] text-slate-700 space-y-2.5">
+                          {viewingNoteChunks.slice(0, 12).map((chunk) => (
+                            <p key={chunk.id} className="leading-relaxed whitespace-pre-line">
+                              <span className="font-mono text-[10px] font-bold text-indigo-600 mr-1.5">
+                                [p.{chunk.pageNumber}]
+                              </span>
+                              {chunk.text}
+                            </p>
+                          ))}
+                          {viewingNoteChunks.length > 12 && (
+                            <p className="text-[10px] text-slate-400 italic">
+                              +{viewingNoteChunks.length - 12} more searchable chunks indexed
+                            </p>
+                          )}
+                        </div>
+                      ) : viewingNote.ocrSnippet ? (
+                        <p className="text-[11px] text-slate-600 bg-white p-2 rounded border border-slate-200 whitespace-pre-line line-clamp-4">
+                          {viewingNote.ocrSnippet}
+                        </p>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -995,15 +1458,15 @@ export const MasterNotesModule: React.FC<SearchSeedProps> = ({
                 >
                   Close
                 </button>
-                <a
-                  href={viewingNote.fileUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-4 py-1.5 rounded-md text-xs font-semibold bg-[#4F46E5] hover:bg-indigo-700 text-white flex items-center gap-1.5 cursor-pointer"
+                <button
+                  type="button"
+                  onClick={() => handleDownloadNote(viewingNote)}
+                  disabled={downloadingNoteId === viewingNote.id}
+                  className="px-4 py-1.5 rounded-md text-xs font-semibold bg-[#4F46E5] hover:bg-indigo-700 text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>Download / Open Document</span>
-                </a>
+                  <span>{downloadingNoteId === viewingNote.id ? 'Opening...' : 'Download / Open Document'}</span>
+                </button>
               </div>
             </div>
           </div>
@@ -1148,15 +1611,49 @@ export const MasterNotesModule: React.FC<SearchSeedProps> = ({
               </div>
 
               <div>
-                <label className="block text-[11px] font-semibold text-slate-700 mb-1">File / Storage URL</label>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  Upload PDF or Image
+                </label>
+
                 <input
-                  type="text"
-                  placeholder="https://... or secure storage link"
-                  value={formFileUrl}
-                  onChange={e => setFormFileUrl(e.target.value)}
-                  className="w-full p-2 rounded border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-medium font-mono"
+                  type="file"
+                  accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] || null;
+                    const allowedTypes = ['application/pdf', 'image/jpeg', 'image/png'];
+
+                    if (file && !allowedTypes.includes(file.type)) {
+                      showNotification('error', 'Only PDF, JPG, and PNG files are supported.');
+                      e.target.value = '';
+                      setSelectedFile(null);
+                      return;
+                    }
+
+                    if (file && file.size > 50 * 1024 * 1024) {
+                      showNotification('error', 'File size must not exceed 50 MB.');
+                      e.target.value = '';
+                      setSelectedFile(null);
+                      return;
+                    }
+
+                    setSelectedFile(file);
+                  }}
+                  className="w-full p-2 rounded border border-[#E2E8F0] bg-[#F8FAFC]"
                 />
-              </div>
+
+                {selectedFile && (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Selected: {selectedFile.name} (
+                    {(selectedFile.size / (1024 * 1024)).toFixed(2)} MB)
+                  </p>
+                )}
+
+                {!selectedFile && editingNote?.fileName && (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Existing file: {editingNote.fileName}
+                  </p>
+                )}
+            </div>
 
               <div>
                 <label className="block text-[11px] font-semibold text-slate-700 mb-1">Description & Topic Notes</label>
@@ -1179,9 +1676,10 @@ export const MasterNotesModule: React.FC<SearchSeedProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-1.5 rounded-md text-xs font-semibold bg-[#0F172A] hover:bg-slate-800 text-white cursor-pointer"
+                  disabled={isUploading}
+                  className="px-4 py-1.5 rounded-md text-xs font-semibold bg-[#0F172A] hover:bg-slate-800 text-white cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  {editingNote ? 'Save Changes' : 'Publish to Repository'}
+                  {isUploading ? 'Uploading...' : editingNote ? 'Save Changes' : 'Publish to Repository'}
                 </button>
               </div>
             </form>
