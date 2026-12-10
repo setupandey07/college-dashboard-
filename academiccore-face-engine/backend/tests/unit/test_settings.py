@@ -48,3 +48,28 @@ def test_health_service_payload_is_minimal_and_safe() -> None:
         "service": "academiccore-face-engine",
         "version": "0.1.0",
     }
+
+
+def test_settings_accepts_comma_separated_and_json_cors_origins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(
+        "CORS_ORIGINS",
+        "https://academiccore.vercel.app/, http://localhost:3000",
+    )
+    settings = Settings()
+    assert settings.cors_origins == [
+        "https://academiccore.vercel.app",
+        "http://localhost:3000",
+    ]
+
+    monkeypatch.setenv(
+        "CORS_ORIGINS",
+        '["https://campus.example.edu/","http://127.0.0.1:3000"]',
+    )
+    settings_json = Settings()
+    assert settings_json.cors_origins == [
+        "https://campus.example.edu",
+        "http://127.0.0.1:3000",
+    ]
+

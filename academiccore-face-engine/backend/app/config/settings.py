@@ -1,9 +1,10 @@
 from functools import lru_cache
+import json
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import Field, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 FACE_ENGINE_DIR = BACKEND_DIR.parent
@@ -26,7 +27,7 @@ class Settings(BaseSettings):
     port: int = Field(default=8000, ge=1, le=65535)
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     api_v1_prefix: str = Field(default="/api/v1", min_length=1)
-    cors_origins: list[str] = Field(
+    cors_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: [
             "http://localhost:3000",
             "http://127.0.0.1:3000",
@@ -175,6 +176,21 @@ class Settings(BaseSettings):
         if not cleaned.startswith("/"):
             raise ValueError("api_v1_prefix must start with '/'")
         return cleaned.rstrip("/") or "/api/v1"
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def parse_cors_origins_env(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return []
+            if raw.startswith("["):
+                parsed = json.loads(raw)
+                if not isinstance(parsed, list):
+                    raise ValueError("CORS_ORIGINS JSON must be an array of origin strings.")
+                return [str(item) for item in parsed]
+            return [part.strip() for part in raw.split(",") if part.strip()]
+        return value
 
     @field_validator("cors_origins")
     @classmethod

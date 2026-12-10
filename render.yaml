@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: academiccore-face-engine
+    runtime: docker
+    plan: free
+    dockerfilePath: ./academiccore-face-engine/backend/Dockerfile
+    dockerContext: ./academiccore-face-engine
+    healthCheckPath: /api/v1/health
+    autoDeployTrigger: commit
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: AUTH_MODE
+        value: firebase
+      - key: FIREBASE_PROJECT_ID
+        value: college-dashboard-b4780
+      - key: FIREBASE_USE_ADC
+        value: "false"
+      - key: VERIFY_MODEL_CHECKSUMS
+        value: "true"
+      - key: DOCS_ENABLED
+        value: "false"
+      - key: BIOMETRIC_ACTIVE_KEY_ID
+        value: kek-v1
+      - key: CONSENT_POLICY_VERSION
+        value: v1.0-academiccore-biometric
+      - key: FIREBASE_CREDENTIALS_JSON
+        sync: false
+      - key: BIOMETRIC_MASTER_KEY_B64
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false

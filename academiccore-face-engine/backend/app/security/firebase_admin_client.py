@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -45,7 +46,10 @@ class FirebaseAdminManager:
     def _build_credential(self) -> fb_credentials.Base:
         if self._settings.firebase_credentials_json:
             try:
-                payload = json.loads(self._settings.firebase_credentials_json)
+                raw_creds = self._settings.firebase_credentials_json.strip()
+                if not raw_creds.startswith("{"):
+                    raw_creds = base64.b64decode(raw_creds).decode("utf-8")
+                payload = json.loads(raw_creds)
             except Exception as exc:  # noqa: BLE001
                 raise AppError(
                     "Firebase Admin credentials JSON configuration is invalid.",
