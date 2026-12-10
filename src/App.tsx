@@ -9,6 +9,7 @@ import { LoginPage } from './components/auth/LoginPage';
 import { VerifyingScreen } from './components/auth/VerifyingScreen';
 import { UrgentNoticeModal } from './components/common/UrgentNoticeModal';
 import { UserRole } from './types';
+import { getDefaultLandingTabForRole } from './lib/roleResolution';
 import { Loader2, ShieldAlert } from 'lucide-react';
 
 // Lazy-loaded onboarding & dashboards
@@ -127,8 +128,18 @@ const ModuleLoadingFallback: React.FC<{ fullScreen?: boolean }> = ({ fullScreen 
   </div>
 );
 
+const AccessRestrictedNotice: React.FC<{ message: string }> = ({ message }) => (
+  <div className="bg-white p-8 rounded-2xl border border-red-200 text-center space-y-3 m-6 shadow-xs">
+    <div className="w-12 h-12 rounded-full bg-red-50 text-red-600 flex items-center justify-center mx-auto">
+      <ShieldAlert className="w-6 h-6" />
+    </div>
+    <h2 className="text-base font-bold text-slate-900">Access Restricted</h2>
+    <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">{message}</p>
+  </div>
+);
+
 const AppContent: React.FC = () => {
-  const { authState, currentRole, actualRole, currentUser } = useAuth();
+  const { authState, effectiveRole, actualRole, currentUser, firebaseUser } = useAuth();
   const [currentTab, setCurrentTab] = useState<NavTab>('dashboard');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [syllabusSubjectId, setSyllabusSubjectId] = useState<string | undefined>(undefined);
@@ -186,8 +197,18 @@ const AppContent: React.FC = () => {
     return () => window.removeEventListener('popstate', handleUrlProtection);
   }, [authState, actualRole]);
 
+  // Reset active tab cleanly when authenticated user identity changes (prevent stale tab leakage)
+  useEffect(() => {
+    setCurrentTab(getDefaultLandingTabForRole(effectiveRole));
+  }, [firebaseUser?.uid, actualRole]);
+
   // Tab permissions validation when role changes (e.g. Admin visiting Student view)
   useEffect(() => {
+    if (!effectiveRole) {
+      setCurrentTab('dashboard');
+      return;
+    }
+
     const roleAllowedTabs: Record<UserRole, NavTab[]> = {
       admin: ['dashboard', 'outing-approvals', 'gate-scanner', 'complaint-desk', 'leave-approvals', 'welfare-approvals', 'classrooms', 'notes', 'syllabus', 'workload', 'departments', 'users', 'queries', 'innovation', 'mentor_insight', 'reports', 'announcements', 'lab_ops', 'profile'],
       associate_dean: ['welfare-approvals', 'announcements', 'profile'],
@@ -199,21 +220,15 @@ const AppContent: React.FC = () => {
       security_guard: ['gate-scanner', 'announcements', 'profile']
     };
 
-    const allowed = roleAllowedTabs[currentRole] || [];
+    const allowed = roleAllowedTabs[effectiveRole] || [];
     if (!allowed.includes(currentTab)) {
-      if ((currentRole === 'admin' || currentRole === 'hod') && (currentTab === 'attendance' || currentTab === 'marks')) {
+      if ((effectiveRole === 'admin' || effectiveRole === 'hod') && (currentTab === 'attendance' || currentTab === 'marks')) {
         setCurrentTab('reports');
       } else {
-        setCurrentTab(
-          currentRole === 'security_guard'
-            ? 'gate-scanner'
-            : currentRole === 'associate_dean'
-            ? 'welfare-approvals'
-            : 'dashboard'
-        );
+        setCurrentTab(getDefaultLandingTabForRole(effectiveRole));
       }
     }
-  }, [currentRole, currentTab]);
+  }, [effectiveRole, currentTab]);
 
   // 2. Authentication Gates (Zero dashboard flash)
   if (authState === 'INITIAL_LOADING') {
@@ -234,7 +249,7 @@ const AppContent: React.FC = () => {
     );
   }
 
-  if (authState === 'UNAUTHENTICATED' || authState === 'ACCESS_DENIED') {
+  if (authState === 'UNAUTHENTICATED' || authState === 'ACCESS_DENIED' || !effectiveRole) {
     return <LoginPage />;
   }
 
@@ -259,10 +274,15 @@ const AppContent: React.FC = () => {
     );
   }
 
-  // 3. Authorized View: Render role-specific dashboard when tab is 'dashboard'
+  // 3. Authorized View: Render role-specific dashboard when tab is 'dashboard' (fail-closed)
   const renderDashboard = () => {
-    switch (currentRole) {
+    switch (effectiveRole) {
       case 'admin':
+        if (actualRole !== 'admin') {
+          return (
+            <AccessRestrictedNotice message="Administrator dashboard access is restricted to verified institutional administrators only." />
+          );
+        }
         return <AdminDashboard onNavigate={setCurrentTab} />;
       case 'associate_dean':
         return <WelfareApprovalPanel />;
@@ -289,7 +309,9 @@ const AppContent: React.FC = () => {
       case 'security_guard':
         return <GateScannerPanel />;
       default:
-        return <AdminDashboard onNavigate={setCurrentTab} />;
+        return (
+          <AccessRestrictedNotice message="Unable to resolve an authorized dashboard for this account role." />
+        );
     }
   };
 
@@ -345,17 +367,9 @@ const AppContent: React.FC = () => {
       case 'innovation':
         return <InnovationHubModule />;
       case 'reports':
-        if (currentRole !== 'admin' && currentRole !== 'hod') {
+        if (effectiveRole !== 'admin' && effectiveRole !== 'hod') {
           return (
-            <div className="bg-white p-8 rounded-2xl border border-red-200 text-center space-y-3 m-6 shadow-xs">
-              <div className="w-12 h-12 rounded-full bg-red-50 text-red-600 flex items-center justify-center mx-auto">
-                <ShieldAlert className="w-6 h-6" />
-              </div>
-              <h2 className="text-base font-bold text-slate-900">Access Restricted</h2>
-              <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
-                Institutional Reports & Analytics are reserved for authorized Department Heads and Institutional Administrators only.
-              </p>
-            </div>
+            <AccessRestrictedNotice message="Institutional Reports & Analytics are reserved for authorized Department Heads and Institutional Administrators only." />
           );
         }
         return <ReportsModule />;
@@ -368,83 +382,43 @@ const AppContent: React.FC = () => {
       case 'outing':
         return <OutingModule />;
       case 'outing-approvals':
-        if (currentRole !== 'caretaker' && actualRole !== 'admin') {
+        if (effectiveRole !== 'caretaker' && actualRole !== 'admin') {
           return (
-            <div className="bg-white p-8 rounded-2xl border border-red-200 text-center space-y-3 m-6 shadow-xs">
-              <div className="w-12 h-12 rounded-full bg-red-50 text-red-600 flex items-center justify-center mx-auto">
-                <ShieldAlert className="w-6 h-6" />
-              </div>
-              <h2 className="text-base font-bold text-slate-900">Access Restricted</h2>
-              <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
-                Hostel Outing Approvals &amp; Online Signature Issuance are reserved for authorized Hostel Caretakers only.
-              </p>
-            </div>
+            <AccessRestrictedNotice message="Hostel Outing Approvals & Online Signature Issuance are reserved for authorized Hostel Caretakers only." />
           );
         }
         return <CaretakerOutingPanel />;
       case 'gate-scanner':
-        if (currentRole !== 'security_guard' && actualRole !== 'admin') {
+        if (effectiveRole !== 'security_guard' && actualRole !== 'admin') {
           return (
-            <div className="bg-white p-8 rounded-2xl border border-red-200 text-center space-y-3 m-6 shadow-xs">
-              <div className="w-12 h-12 rounded-full bg-red-50 text-red-600 flex items-center justify-center mx-auto">
-                <ShieldAlert className="w-6 h-6" />
-              </div>
-              <h2 className="text-base font-bold text-slate-900">Access Restricted</h2>
-              <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
-                Main Gate QR Scanner &amp; Entry/Exit Logs are reserved for authorized Security Guards and Administrators.
-              </p>
-            </div>
+            <AccessRestrictedNotice message="Main Gate QR Scanner & Entry/Exit Logs are reserved for authorized Security Guards and Administrators." />
           );
         }
         return <GateScannerPanel />;
       case 'complaints':
         return <ComplaintsModule />;
       case 'complaint-desk':
-        if (currentRole !== 'admin' && currentRole !== 'hod') {
+        if (effectiveRole !== 'admin' && effectiveRole !== 'hod') {
           return (
-            <div className="bg-white p-8 rounded-2xl border border-red-200 text-center space-y-3 m-6 shadow-xs">
-              <div className="w-12 h-12 rounded-full bg-red-50 text-red-600 flex items-center justify-center mx-auto">
-                <ShieldAlert className="w-6 h-6" />
-              </div>
-              <h2 className="text-base font-bold text-slate-900">Access Restricted</h2>
-              <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
-                The Campus Complaint Resolution Desk is reserved for authorized Department Heads and Institutional Administrators only.
-              </p>
-            </div>
+            <AccessRestrictedNotice message="The Campus Complaint Resolution Desk is reserved for authorized Department Heads and Institutional Administrators only." />
           );
         }
         return <ComplaintResolutionPanel />;
       case 'medical-od-leave':
         return <LeaveModule />;
       case 'leave-approvals':
-        if (currentRole !== 'faculty' && currentRole !== 'hod' && currentRole !== 'admin') {
+        if (effectiveRole !== 'faculty' && effectiveRole !== 'hod' && effectiveRole !== 'admin') {
           return (
-            <div className="bg-white p-8 rounded-2xl border border-red-200 text-center space-y-3 m-6 shadow-xs">
-              <div className="w-12 h-12 rounded-full bg-red-50 text-red-600 flex items-center justify-center mx-auto">
-                <ShieldAlert className="w-6 h-6" />
-              </div>
-              <h2 className="text-base font-bold text-slate-900">Access Restricted</h2>
-              <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
-                Medical &amp; OD Leave Approvals are reserved for Faculty, Department Heads, and Institutional Administrators.
-              </p>
-            </div>
+            <AccessRestrictedNotice message="Medical & OD Leave Approvals are reserved for Faculty, Department Heads, and Institutional Administrators." />
           );
         }
         return <LeaveApprovalPanel />;
       case 'student-welfare':
         return <WelfareProposalModule />;
       case 'welfare-approvals':
-        if (currentRole !== 'associate_dean' && currentRole !== 'hod' && actualRole !== 'admin') {
+        if (effectiveRole !== 'associate_dean' && effectiveRole !== 'hod' && actualRole !== 'admin') {
           return (
-            <div className="bg-white p-8 rounded-2xl border border-red-200 text-center space-y-3 m-6 shadow-xs">
-              <div className="w-12 h-12 rounded-full bg-red-50 text-red-600 flex items-center justify-center mx-auto">
-                <ShieldAlert className="w-6 h-6" />
-              </div>
-              <h2 className="text-base font-bold text-slate-900">Access Restricted</h2>
-              <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
-                Student Welfare event approvals, budget sanctions, and campus venue scheduling are reserved for the Associate Dean (Student Welfare), HODs, and Administrators.
-              </p>
-            </div>
+            <AccessRestrictedNotice message="Student Welfare event approvals, budget sanctions, and campus venue scheduling are reserved for the Associate Dean (Student Welfare), HODs, and Administrators." />
           );
         }
         return <WelfareApprovalPanel />;

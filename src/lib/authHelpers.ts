@@ -72,6 +72,11 @@ export function isAuthorizedDevAdminIdentity(email: string, uid?: string): boole
   const normEmail = normalizeEmail(email);
   const normUid = (uid || '').trim().toLowerCase();
 
+  // Student institutional accounts must NEVER be promoted via bootstrap admin lists
+  if (normEmail && isAttemptedStudentDomain(normEmail)) {
+    return false;
+  }
+
   if (normUid && ALLOWLISTED_DEV_ADMIN_UIDS.has(normUid)) {
     return true;
   }

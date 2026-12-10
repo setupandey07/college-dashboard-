@@ -41,6 +41,11 @@ import {
   readProfileCompletedBackupFlag,
   writeProfileCompletedBackupFlag
 } from '../lib/profileCompletion';
+import {
+  isAdminSimulationAllowed,
+  normalizeValidUserRole,
+  resolveEffectiveRole
+} from '../lib/roleResolution';
 
 export type AuthState =
   | 'INITIAL_LOADING'
@@ -78,6 +83,7 @@ interface AuthContextType {
   firebaseUser: FirebaseUser | null;
   currentUser: UserProfile;
   actualRole: UserRole | null;
+  effectiveRole: UserRole | null;
   currentRole: UserRole;
   isSimulatingRole: boolean;
   isDevRoleSwitcherActive: boolean;
@@ -112,16 +118,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   // Authoritative database role
   const [actualRole, setActualRole] = useState<UserRole | null>(null);
-  // Active role view (can only differ from actualRole if actualRole === 'admin')
-  const [currentRole, setCurrentRoleState] = useState<UserRole>('admin');
+  // Optional Admin-only preview role simulation (strictly ignored when actualRole !== 'admin')
+  const [simulatedRole, setSimulatedRole] = useState<UserRole | null>(null);
 
-  // Authoritative Admin Profile cache so switching to other roles never loses admin identity
+  // Authoritative Admin Profile cache for Admin preview restoration
   const originalAdminProfileRef = useRef<UserProfile | null>(null);
+  // Sequence and UID guards against concurrent auth state races
+  const activeAuthSeqRef = useRef<number>(0);
+  const lastResolvedUidRef = useRef<string | null>(null);
 
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
 
-  // Session storage key for session restore on refresh
+  // Session storage keys
   const SESSION_STORAGE_KEY = 'academiccore_session_identity';
+  const SIMULATION_STORAGE_KEYS = ['academiccore_simulated_role', 'simulatedRole'];
+
+  const clearSimulationStorage = useCallback(() => {
+    for (const key of SIMULATION_STORAGE_KEYS) {
+      try {
+        localStorage.removeItem(key);
+      } catch (_) {}
+      try {
+        sessionStorage.removeItem(key);
+      } catch (_) {}
+    }
+  }, []);
+
+  // Strict fail-closed derivation: non-admins ALWAYS resolve to actualRole (never 'admin')
+  const effectiveRole = resolveEffectiveRole(actualRole, simulatedRole);
+  const currentRole: UserRole = effectiveRole || 'student';
 
   // Real-time listener for current user's authoritative profile record
   useEffect(() => {
@@ -142,13 +167,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             const data = snap.data() as Record<string, any>;
             setCurrentUser((prev) => {
               const base = (prev ? { ...prev, ...data } : { id: snap.id, ...data }) as UserProfile;
-              if (base.role === 'student') {
-                const evalRes = evaluateStudentProfileCompletion(base as any, {
+              const enforcedRole: UserRole =
+                actualRole === 'student' || isExactNitAndhraStudentDomain(base.email || '')
+                  ? 'student'
+                  : actualRole || normalizeValidUserRole(base.role) || 'student';
+              const safeBase = { ...base, role: enforcedRole };
+              if (safeBase.role === 'student') {
+                const evalRes = evaluateStudentProfileCompletion(safeBase as any, {
                   localBackupCompleted: readProfileCompletedBackupFlag(targetDocId)
                 });
                 return {
-                  ...base,
+                  ...safeBase,
                   id: targetDocId,
+                  role: 'student',
                   departmentCode: evalRes.normalized.departmentCode,
                   department: evalRes.normalized.department,
                   semester: evalRes.normalized.semester,
@@ -164,7 +195,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 prev?.isProfileComplete === true
               );
               return {
-                ...base,
+                ...safeBase,
                 id: targetDocId,
                 isProfileComplete: completeFlag,
                 profileCompleted: completeFlag
@@ -187,7 +218,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } catch (_) {}
       }
     };
-  }, [authState, firebaseUser?.uid]);
+  }, [authState, firebaseUser?.uid, actualRole]);
 
   /**
    * Core Identity Verification and Role Resolution Pipeline
@@ -199,13 +230,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       displayName?: string;
       photoURL?: string;
     }) => {
+      const authAttemptSeq = ++activeAuthSeqRef.current;
       setAuthState('VERIFYING_PROFILE');
       setAuthError(null);
 
       const normEmail = normalizeEmail(credentials.email);
       const normUid = credentials.uid || '';
+      const identityKey = normUid || normEmail;
+
+      // Reset any prior session/simulation state whenever switching accounts or re-verifying
+      if (lastResolvedUidRef.current !== identityKey) {
+        lastResolvedUidRef.current = identityKey || null;
+        originalAdminProfileRef.current = null;
+        setSimulatedRole(null);
+        setActualRole(null);
+        setCurrentUser(null);
+        clearSimulationStorage();
+      }
 
       if (!normEmail && !normUid) {
+        if (activeAuthSeqRef.current !== authAttemptSeq) return;
+        originalAdminProfileRef.current = null;
+        setSimulatedRole(null);
+        setActualRole(null);
+        setCurrentUser(null);
         setAuthError({
           title: 'Authentication Failed',
           message: 'Unable to retrieve verified account credentials from Google.',
@@ -219,13 +267,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         // -------------------------------------------------------------
         // STEP 1: Check Authorized Development Admin (Non-Student)
         // -------------------------------------------------------------
-        if (isAuthorizedDevAdminIdentity(normEmail, normUid) && !isExactNitAndhraStudentDomain(normEmail)) {
+        if (isAuthorizedDevAdminIdentity(normEmail, normUid) && !isAttemptedStudentDomain(normEmail)) {
           const adminProfile = await createOrUpdateAdminProfile(
             normUid || 'u-admin-1',
             normEmail || 'pkr02042006@gmail.com',
             credentials.displayName,
             credentials.photoURL
           );
+
+          if (activeAuthSeqRef.current !== authAttemptSeq) return;
 
           // Admin profile is always marked complete
           adminProfile.isProfileComplete = true;
@@ -243,8 +293,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             );
           } catch (_) {}
 
+          setSimulatedRole(null);
           setActualRole('admin');
-          setCurrentRoleState('admin');
           originalAdminProfileRef.current = adminProfile;
           setCurrentUser(adminProfile);
           setAuthState('AUTHORIZED');
@@ -412,8 +462,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             );
           } catch (_) {}
 
+          if (activeAuthSeqRef.current !== authAttemptSeq) return;
+          originalAdminProfileRef.current = null;
+          setSimulatedRole(null);
+          clearSimulationStorage();
           setActualRole('student');
-          setCurrentRoleState('student');
           setCurrentUser(resolvedStudentProfile);
           setAuthState('AUTHORIZED');
           setAuthError(null);
@@ -622,12 +675,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             );
           } catch (_) {}
 
-          setActualRole(staffProfileWithStatus.role);
-          setCurrentRoleState(staffProfileWithStatus.role);
-          if (staffProfileWithStatus.role === 'admin') {
-            originalAdminProfileRef.current = staffProfileWithStatus;
+          if (activeAuthSeqRef.current !== authAttemptSeq) return;
+          const verifiedStaffRole = normalizeValidUserRole(staffProfileWithStatus.role);
+          if (!verifiedStaffRole) {
+            originalAdminProfileRef.current = null;
+            setSimulatedRole(null);
+            setActualRole(null);
+            setCurrentUser(null);
+            setAuthError({
+              title: 'Invalid Account Role',
+              message: 'Your institutional role could not be verified. Please contact the administrator.',
+              code: 'UNAUTHORIZED_ACCOUNT',
+              email: normEmail
+            });
+            setAuthState('ACCESS_DENIED');
+            return;
           }
-          setCurrentUser(staffProfileWithStatus);
+
+          clearSimulationStorage();
+          setSimulatedRole(null);
+          setActualRole(verifiedStaffRole);
+          if (verifiedStaffRole === 'admin') {
+            originalAdminProfileRef.current = { ...staffProfileWithStatus, role: 'admin' };
+          } else {
+            originalAdminProfileRef.current = null;
+          }
+          setCurrentUser({ ...staffProfileWithStatus, role: verifiedStaffRole });
           setAuthState('AUTHORIZED');
           setAuthError(null);
           return;
@@ -654,7 +727,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setAuthState('ACCESS_DENIED');
       }
     },
-    []
+    [clearSimulationStorage]
   );
 
   // Listen to Firebase Auth state on mount and session restore across refresh
@@ -665,6 +738,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!isMounted) return;
 
       if (user) {
+        if (lastResolvedUidRef.current && lastResolvedUidRef.current !== user.uid) {
+          originalAdminProfileRef.current = null;
+          setSimulatedRole(null);
+          setActualRole(null);
+          setCurrentUser(null);
+          clearSimulationStorage();
+        }
         setFirebaseUser(user);
         await verifyIdentityAndResolveProfile({
           email: user.email || '',
@@ -673,14 +753,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           photoURL: user.photoURL || ''
         });
       } else {
-        // Session restore on browser refresh (Requirement #12)
+        // Session restore on browser refresh (dev quick-launch only when no Firebase user is signed in)
         let savedSession: any = null;
         try {
           const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
           if (raw) savedSession = JSON.parse(raw);
         } catch (_) {}
 
-        if (savedSession && (savedSession.email || savedSession.uid)) {
+        if (import.meta.env.DEV && savedSession && (savedSession.email || savedSession.uid)) {
           // Re-fetch profile from database to ensure fresh authoritative permissions
           await verifyIdentityAndResolveProfile({
             email: savedSession.email || '',
@@ -689,6 +769,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             photoURL: savedSession.photoURL || ''
           });
         } else {
+          try {
+            sessionStorage.removeItem(SESSION_STORAGE_KEY);
+          } catch (_) {}
+          clearSimulationStorage();
+          lastResolvedUidRef.current = null;
+          originalAdminProfileRef.current = null;
+          setSimulatedRole(null);
           setFirebaseUser(null);
           setCurrentUser(null);
           setActualRole(null);
@@ -701,7 +788,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       isMounted = false;
       unsubscribe();
     };
-  }, [verifyIdentityAndResolveProfile]);
+  }, [verifyIdentityAndResolveProfile, clearSimulationStorage]);
 
   /**
    * Google Sign-In with Popup and Diagnostic Error Handling
@@ -1081,13 +1168,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       sessionStorage.removeItem(SESSION_STORAGE_KEY);
     } catch (_) {}
+    clearSimulationStorage();
     clearProfileCompletedBackupFlag(firebaseUser?.uid || currentUser?.id);
 
+    activeAuthSeqRef.current++;
+    lastResolvedUidRef.current = null;
     originalAdminProfileRef.current = null;
+    setSimulatedRole(null);
     setFirebaseUser(null);
     setCurrentUser(null);
     setActualRole(null);
-    setCurrentRoleState('admin');
     setAuthState('UNAUTHENTICATED');
     setAuthError(null);
 
@@ -1101,16 +1191,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
    * Return back to Admin mode seamlessly
    */
   const returnToAdmin = useCallback(() => {
-    const hasAdminAccess =
-      actualRole === 'admin' ||
-      originalAdminProfileRef.current?.role === 'admin';
-
-    if (!hasAdminAccess) {
+    if (!isAdminSimulationAllowed(actualRole)) {
       console.warn('[Security Guard] Unauthorized return to admin rejected.');
       return;
     }
 
-    setCurrentRoleState('admin');
+    setSimulatedRole(null);
     if (originalAdminProfileRef.current) {
       setCurrentUser(originalAdminProfileRef.current);
     }
@@ -1122,21 +1208,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
    *
    * CRITICAL SECURITY INVARIANT:
    * "One authenticated account = one identity."
-   * Switching role changes only the testing simulation view (currentRole).
-   * It must NEVER change currentUser, select another user's account, or fabricate a persona!
+   * Switching role changes only the testing simulation view (simulatedRole).
+   * It must NEVER change currentUser, select another user's account, or promote non-admins!
    */
   const setRole = (newRole: UserRole) => {
-    // Strictly prevent non-admins from changing simulation views
-    const hasAdminAccess =
-      actualRole === 'admin' ||
-      originalAdminProfileRef.current?.role === 'admin';
-
-    if (!hasAdminAccess) {
+    if (!isAdminSimulationAllowed(actualRole)) {
       console.warn('[Security Guard] Unauthorized role switch rejected. Only authenticated Admin can switch simulator view.');
       return;
     }
 
-    if (newRole === 'admin') {
+    const validTarget = normalizeValidUserRole(newRole);
+    if (!validTarget || validTarget === 'admin') {
       returnToAdmin();
       return;
     }
@@ -1146,8 +1228,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       originalAdminProfileRef.current = currentUser;
     }
 
-    // Update simulation view state for testing only; do NOT alter currentUser!
-    setCurrentRoleState(newRole);
+    setSimulatedRole(validTarget);
   };
 
   const clearAuthError = () => {
@@ -1341,17 +1422,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   // Strictly check that role switcher is ONLY permitted for authentic Admin users
-  const isDevRoleSwitcherActive =
-    actualRole === 'admin' ||
-    originalAdminProfileRef.current?.role === 'admin';
+  const isDevRoleSwitcherActive = isAdminSimulationAllowed(actualRole);
 
   const defaultEmptyUser: UserProfile = {
     id: firebaseUser?.uid || '',
     name: firebaseUser?.displayName || 'Institutional Member',
     email: firebaseUser?.email || '',
-    role: currentRole,
-    department: 'Academic Administration',
-    departmentCode: 'ADMIN',
+    role: effectiveRole || 'student',
+    department: 'Academic Portal',
+    departmentCode: 'UNASSIGNED',
     regId: 'MEM-000',
     avatar: firebaseUser?.photoURL || '',
     phone: '',
@@ -1360,7 +1439,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   // Indicator for role simulation / preview mode
-  const isSimulatingRole = actualRole === 'admin' && currentRole !== 'admin';
+  const isSimulatingRole = actualRole === 'admin' && effectiveRole !== null && effectiveRole !== 'admin';
 
   return (
     <AuthContext.Provider
@@ -1370,6 +1449,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         firebaseUser,
         currentUser: currentUser || defaultEmptyUser,
         actualRole,
+        effectiveRole,
         currentRole,
         isSimulatingRole,
         isDevRoleSwitcherActive,
