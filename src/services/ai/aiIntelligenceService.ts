@@ -1,4 +1,4 @@
-import { GoogleGenAI } from '@google/genai';
+import { requestAuthenticatedAiAssistant, withOfflineAiNotice } from '../aiApiClient';
 import { UserRole } from '../../types';
 import { ScopedAcademicContext, AiIntelligenceResponse } from './types';
 import { detectAcademicIntent } from './intentRouter';
@@ -19,20 +19,7 @@ import {
   formatAdminSummaryResponse
 } from './formatters';
 
-// Initialize Gemini SDK with runtime env var if available
-const apiKey =
-  (typeof process !== 'undefined' && process.env?.GEMINI_API_KEY) ||
-  (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_GEMINI_API_KEY) ||
-  '';
-
-let aiInstance: GoogleGenAI | null = null;
-if (apiKey) {
-  try {
-    aiInstance = new GoogleGenAI({ apiKey });
-  } catch (err) {
-    console.warn('Gemini initialization skipped:', err);
-  }
-}
+// AI calls execute strictly via /api/ai-assistant on the server (no client Gemini keys)
 
 const SAFETY_REFUSAL_RESPONSE = `I'm here to help with your studies, academics, career, and student support. Let's keep the conversation focused on that. 🙂
 
@@ -401,16 +388,13 @@ University guidelines require all academic evaluation discrepancies to receive t
     case 'career':
     case 'general':
     default: {
-      // 3. Grounded Gemini integration with Scoped Database Records
-      if (aiInstance) {
-        try {
-          const dept = context.user.departmentCode || context.user.department || 'Engineering';
-          const recentHistory = history.slice(-6).map(m => `${m.sender === 'user' ? 'User' : 'AcademicCore AI'}: ${m.text}`).join('\n\n');
+      // 3. Authenticated server-side Gemini proxy with Scoped Database Records
+      const dept = context.user.departmentCode || context.user.department || 'Engineering';
 
-          // Build grounded academic data snapshot
-          let groundedDataSummary = '';
-          if (role === 'student' && context.student) {
-            groundedDataSummary = `STUDENT REAL DATA:
+      // Build grounded academic data snapshot
+      let groundedDataSummary = '';
+      if (role === 'student' && context.student) {
+        groundedDataSummary = `STUDENT REAL DATA:
 - Overall Attendance: ${context.student.overallAttendancePct}% (${context.student.totalAttended} attended out of ${context.student.totalConducted} conducted)
 - Attendance Safe: ${context.student.isEligible ? 'Yes (>= 75%)' : 'No (< 75%)'}
 - Enrolled Subjects: ${context.student.resolvedAttendance.map(s => `${s.subjectName} (${s.subjectCode}): ${s.percentage}% (${s.attendedClasses}/${s.totalClasses})`).join(', ') || 'None'}
@@ -418,35 +402,30 @@ University guidelines require all academic evaluation discrepancies to receive t
 - Declared Career Goal: ${context.user.mentorshipProfile?.preferredCareerPath || 'Engineering'}
 - Declared Short-term Goal: ${context.user.mentorshipProfile?.shortTermGoals || 'Academic growth'}
 - Assigned Mentor: ${context.student.mentor ? `${context.student.mentor.name} (${context.student.mentor.department})` : 'Unassigned'}`;
-          } else if (role === 'faculty' && context.faculty) {
-            groundedDataSummary = `FACULTY REAL DATA:
+      } else if (role === 'faculty' && context.faculty) {
+        groundedDataSummary = `FACULTY REAL DATA:
 - Assigned Mentees Count: ${context.faculty.mentees.length}
 - Mentee Names: ${context.faculty.mentees.map(m => `${m.name} (${m.regId || 'USN'})`).join(', ') || 'None'}
 - Assigned Subjects: ${context.faculty.assignedSubjects.map(s => `${s.name} (${s.code})`).join(', ') || 'None'}`;
-          } else if (role === 'hod' && context.hod) {
-            groundedDataSummary = `HOD REAL DATA (${context.hod.departmentCode}):
+      } else if (role === 'hod' && context.hod) {
+        groundedDataSummary = `HOD REAL DATA (${context.hod.departmentCode}):
 - Department Students: ${context.hod.students.length}
 - Department Faculty: ${context.hod.faculty.length}
 - Open Queries: ${context.hod.queries.filter(q => q.status !== 'resolved').length}`;
-          } else if (role === 'admin' && context.admin) {
-            groundedDataSummary = `ADMIN REAL DATA:
+      } else if (role === 'admin' && context.admin) {
+        groundedDataSummary = `ADMIN REAL DATA:
 - Total Departments: ${context.admin.departments.length}
 - Total Students: ${context.admin.totalStudents}
 - Total Faculty: ${context.admin.totalFaculty}`;
-          }
+      }
 
-          const prompt = `You are AcademicCore AI, a senior academic mentor and engineering intelligence assistant.
+      const systemPrompt = `You are AcademicCore AI, a senior academic mentor and engineering intelligence assistant.
 User Role: ${role.toUpperCase()}
 Department: ${dept}
 User: ${context.user.name}
 
 GROUNDED REAL DATABASE RECORDS:
 ${groundedDataSummary}
-
-Query from User: ${query}
-
-Previous context:
-${recentHistory}
 
 INSTRUCTIONS:
 1. Always ground your answers in the real authenticated records above. Never fabricate numbers or names.
@@ -455,21 +434,22 @@ INSTRUCTIONS:
 4. For attendance recovery, use the exact formula N = 3*Conducted - 4*Attended for 75% target.
 5. Provide actionable, supportive guidance tailored to the user's role. Keep tone respectful, encouraging, and academically rigorous.`;
 
-          const result = await aiInstance.models.generateContent({
-            model: 'gemini-2.5-flash',
-            contents: prompt
-          });
+      const apiResult = await requestAuthenticatedAiAssistant({
+        mode: 'intelligence',
+        prompt: query,
+        systemPrompt,
+        history: history.slice(-6)
+      });
 
-          if (result.text && result.text.trim()) {
-            responseText = result.text.trim();
-          }
-        } catch (err) {
-          console.warn('Gemini call error, using local fallback:', err);
-        }
+      if (apiResult.ok && apiResult.text) {
+        responseText = apiResult.text;
       }
 
       if (!responseText) {
-        responseText = generateAcademicEngineeringFallback(query, intent, context);
+        responseText = withOfflineAiNotice(
+          generateAcademicEngineeringFallback(query, intent, context),
+          apiResult.errorMessage
+        );
       }
       break;
     }

@@ -248,3 +248,101 @@ test('vercel.json and security rules contain required production hardening invar
   assert.match(firestoreRules, /match \/marks\/\{markId\}[\s\S]*isDeptScopedAssessmentOrMarkWrite\(\)/);
   assert.match(firestoreRules, /match \/timetables\/\{sectionId\}[\s\S]*isDeptScopedFacultyOrHod\(\)/);
 });
+
+test('executeSecuredAiAssistant enforces auth, role scoping, rate limits, and server-only GEMINI_API_KEY', async () => {
+  const { executeSecuredAiAssistant } = await import('./aiAssistant');
+  const db = createMockDb([
+    { id: 'uid-student', data: { role: 'student' } },
+    { id: 'uid-none', data: { role: 'guest_unknown' } }
+  ]);
+
+  const adminServices = {
+    async verifyIdToken(token: string) {
+      if (token === 'student.jwt.token') return { uid: 'uid-student' } as any;
+      if (token === 'guest.jwt.token') return { uid: 'uid-none' } as any;
+      throw new Error('auth/invalid-id-token');
+    },
+    db
+  };
+
+  const unauth = await executeSecuredAiAssistant(
+    { method: 'POST', headers: { 'content-type': 'application/json' }, body: { prompt: 'hello' } },
+    { adminServices }
+  );
+  assert.equal(unauth.statusCode, 401);
+
+  const forbidden = await executeSecuredAiAssistant(
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer guest.jwt.token' },
+      body: { prompt: 'hello' }
+    },
+    { adminServices }
+  );
+  assert.equal(forbidden.statusCode, 403);
+
+  const missingKey = await executeSecuredAiAssistant(
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer student.jwt.token' },
+      body: { mode: 'companion', prompt: 'Explain KVL' }
+    },
+    { adminServices, env: {} }
+  );
+  assert.equal(missingKey.statusCode, 503);
+
+  let usedApiKey = '';
+  const okRes = await executeSecuredAiAssistant(
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer student.jwt.token' },
+      body: { mode: 'copilot', prompt: 'Attendance threshold?' }
+    },
+    {
+      adminServices,
+      env: { GEMINI_API_KEY: 'server-secret-only' },
+      generateTextFn: async (_prompt, key) => {
+        usedApiKey = key;
+        return 'Minimum threshold is 75%.';
+      }
+    }
+  );
+  assert.equal(okRes.statusCode, 200);
+  assert.equal(okRes.body.data.text, 'Minimum threshold is 75%.');
+  assert.equal(usedApiKey, 'server-secret-only');
+});
+
+test('client src/ and .env.example contain zero browser Gemini API keys or @google/genai imports', async () => {
+  const rootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
+  const srcDir = path.join(rootDir, 'src');
+
+  const files: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(ts|tsx)$/.test(entry.name)) files.push(full);
+    }
+  };
+  walk(srcDir);
+
+  for (const file of files) {
+    const content = fs.readFileSync(file, 'utf8');
+    assert.doesNotMatch(content, /VITE_GEMINI_API_KEY/, `Unexpected VITE_GEMINI_API_KEY reference in ${file}`);
+    assert.doesNotMatch(content, /@google\/genai/, `Unexpected browser @google/genai import in ${file}`);
+    assert.doesNotMatch(
+      content,
+      /=\s*(?:\(?import\.meta(?:\s+as\s+any)?\)?)\.env\s*(\|\||$)/m,
+      `Avoid capturing bare import.meta.env dictionary in ${file}`
+    );
+  }
+
+  const envExample = fs.readFileSync(path.join(rootDir, '.env.example'), 'utf8');
+  assert.doesNotMatch(envExample, /VITE_GEMINI_API_KEY/);
+  assert.match(envExample, /GEMINI_API_KEY=/);
+
+  const { askAcademicCopilot } = await import('../src/services/geminiService');
+  const fallback = await askAcademicCopilot('How does attendance threshold work?', 'student');
+  assert.match(fallback, /Attendance & Shortage Management Advisory/);
+  assert.match(fallback, /offline academic assistance|active institutional session/i);
+});

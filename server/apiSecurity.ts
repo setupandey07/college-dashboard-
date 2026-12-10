@@ -344,7 +344,7 @@ export async function executeSecuredSyllabusExtraction(
   };
 
   const env = deps.env || process.env;
-  const geminiApiKey = env.GEMINI_API_KEY || env.VITE_GEMINI_API_KEY || '';
+  const geminiApiKey = env.GEMINI_API_KEY || '';
   const extractFn = deps.extractFn || extractSyllabusFromImage;
   const extractionResult = await extractFn(sanitizedPayload, geminiApiKey);
   return {
@@ -367,12 +367,20 @@ export function extractClientIp(
 }
 
 /**
- * Shared Node HTTP middleware handler for Vite dev server /api/extract-syllabus.
+ * Shared Node HTTP POST JSON dispatcher used by Vite dev API middlewares.
  */
-export function handleNodeSyllabusRequest(
+export function handleNodeJsonPost(
   req: IncomingMessage,
   res: ServerResponse,
-  env: Record<string, string | undefined>
+  maxBytes: number,
+  executor: (params: {
+    method?: string;
+    headers: Record<string, string | string[] | undefined>;
+    body: unknown;
+    rawByteLength: number;
+    clientIp?: string;
+  }) => Promise<HttpResult>,
+  unexpectedErrorMessage = 'Unexpected server error while processing API request.'
 ): void {
   const sendJson = (statusCode: number, body: Record<string, any>, extraHeaders?: Record<string, string>) => {
     if (res.writableEnded) return;
@@ -393,7 +401,7 @@ export function handleNodeSyllabusRequest(
   }
 
   const contentLengthHeader = Number(req.headers['content-length'] || 0);
-  if (Number.isFinite(contentLengthHeader) && contentLengthHeader > MAX_JSON_PAYLOAD_BYTES) {
+  if (Number.isFinite(contentLengthHeader) && contentLengthHeader > maxBytes) {
     sendJson(413, { ok: false, error: 'Payload exceeds maximum allowed upload size.' });
     req.destroy();
     return;
@@ -404,7 +412,7 @@ export function handleNodeSyllabusRequest(
 
   req.on('data', (chunk: Buffer) => {
     totalBytes += chunk.length;
-    if (totalBytes > MAX_JSON_PAYLOAD_BYTES) {
+    if (totalBytes > maxBytes) {
       sendJson(413, { ok: false, error: 'Payload exceeds maximum allowed upload size.' });
       req.destroy();
       return;
@@ -424,23 +432,37 @@ export function handleNodeSyllabusRequest(
     }
 
     try {
-      const result = await executeSecuredSyllabusExtraction(
-        {
-          method: req.method,
-          headers: req.headers,
-          body: parsedBody,
-          rawByteLength: totalBytes,
-          clientIp: extractClientIp(req.headers, req.socket?.remoteAddress)
-        },
-        { env }
-      );
+      const result = await executor({
+        method: req.method,
+        headers: req.headers,
+        body: parsedBody,
+        rawByteLength: totalBytes,
+        clientIp: extractClientIp(req.headers, req.socket?.remoteAddress)
+      });
       sendJson(result.statusCode, result.body, result.headers);
     } catch {
-      sendJson(500, { ok: false, error: 'Unexpected server error while processing syllabus extraction.' });
+      sendJson(500, { ok: false, error: unexpectedErrorMessage });
     }
   });
 
   req.on('error', () => {
     sendJson(400, { ok: false, error: 'Request stream interrupted.' });
   });
+}
+
+/**
+ * Shared Node HTTP middleware handler for Vite dev server /api/extract-syllabus.
+ */
+export function handleNodeSyllabusRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  env: Record<string, string | undefined>
+): void {
+  handleNodeJsonPost(
+    req,
+    res,
+    MAX_JSON_PAYLOAD_BYTES,
+    (params) => executeSecuredSyllabusExtraction(params, { env }),
+    'Unexpected server error while processing syllabus extraction.'
+  );
 }

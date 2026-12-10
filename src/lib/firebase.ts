@@ -4,17 +4,15 @@ import { getFirestore, doc, getDocFromServer, collection, query, limit, getDocsF
 import { getStorage } from 'firebase/storage';
 import configFile from '../../firebase-applet-config.json';
 
-// Read configuration from environment variables with safe fallback to provisioned configFile
-const env = (import.meta as any).env || {};
-
+// Access each Vite public env var directly via static property lookup so Vite never serializes all import.meta.env keys
 export const firebaseConfig = {
-  apiKey: env.VITE_FIREBASE_API_KEY || configFile.apiKey,
-  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN || configFile.authDomain,
-  projectId: env.VITE_FIREBASE_PROJECT_ID || configFile.projectId,
-  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || configFile.storageBucket,
-  messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID || configFile.messagingSenderId,
-  appId: env.VITE_FIREBASE_APP_ID || configFile.appId,
-  firestoreDatabaseId: env.VITE_FIREBASE_DATABASE_ID || configFile.firestoreDatabaseId || '(default)'
+  apiKey: (import.meta as any).env?.VITE_FIREBASE_API_KEY || configFile.apiKey,
+  authDomain: (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN || configFile.authDomain,
+  projectId: (import.meta as any).env?.VITE_FIREBASE_PROJECT_ID || configFile.projectId,
+  storageBucket: (import.meta as any).env?.VITE_FIREBASE_STORAGE_BUCKET || configFile.storageBucket,
+  messagingSenderId: (import.meta as any).env?.VITE_FIREBASE_MESSAGING_SENDER_ID || configFile.messagingSenderId,
+  appId: (import.meta as any).env?.VITE_FIREBASE_APP_ID || configFile.appId,
+  firestoreDatabaseId: (import.meta as any).env?.VITE_FIREBASE_DATABASE_ID || configFile.firestoreDatabaseId || '(default)'
 };
 
 // Validate presence of required keys

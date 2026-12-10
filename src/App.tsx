@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AcademicDataProvider } from './context/AcademicDataContext';
 import { Header } from './components/layout/Header';
@@ -7,46 +7,125 @@ import { RoleSwitcherBanner } from './components/common/RoleSwitcherBanner';
 import { FirebaseRulesBanner } from './components/common/FirebaseRulesBanner';
 import { LoginPage } from './components/auth/LoginPage';
 import { VerifyingScreen } from './components/auth/VerifyingScreen';
-import { CompleteProfilePage } from './components/auth/CompleteProfilePage';
-import { UserRole } from './types';
-import { ShieldAlert } from 'lucide-react';
-
-// Dashboards
-import { AdminDashboard } from './components/dashboard/AdminDashboard';
-import { HodDashboard } from './components/dashboard/HodDashboard';
-import { FacultyDashboard } from './components/dashboard/FacultyDashboard';
-import { LabAssistantDashboard } from './components/dashboard/LabAssistantDashboard';
-import { StudentDashboard } from './components/dashboard/StudentDashboard';
-
-// Modules
-import { AttendanceModule } from './components/modules/AttendanceModule';
-import { MarksModule } from './components/modules/MarksModule';
-import { SyllabusModule } from './components/modules/SyllabusModule';
-import { WorkloadModule } from './components/modules/WorkloadModule';
-import { DepartmentsModule } from './components/modules/DepartmentsModule';
-import { UsersModule } from './components/modules/UsersModule';
-import { QueriesModule } from './components/modules/QueriesModule';
-import { InnovationHubModule } from './components/modules/InnovationHubModule';
-import { ReportsModule } from './components/modules/ReportsModule';
-import { AnnouncementsModule } from './components/modules/AnnouncementsModule';
-import { LabOperationsModule } from './components/modules/LabOperationsModule';
-import { MasterNotesModule } from './components/modules/MasterNotesModule';
-import { ProfileModule } from './components/modules/ProfileModule';
-import { FloatingStudyCompanion } from './components/companion/FloatingStudyCompanion';
-import { ClassroomsModule } from './components/modules/ClassroomsModule';
-import { MentorInsightModule } from './components/modules/MentorInsightModule';
-import { AllocatedCoursesModule } from './components/modules/AllocatedCoursesModule';
-import { OutingModule } from './components/modules/OutingModule';
-import { CaretakerDashboard } from './components/dashboard/CaretakerDashboard';
-import { CaretakerOutingPanel } from './components/modules/CaretakerOutingPanel';
-import { GateScannerPanel } from './components/modules/GateScannerPanel';
-import { ComplaintsModule } from './components/modules/ComplaintsModule';
-import { ComplaintResolutionPanel } from './components/modules/ComplaintResolutionPanel';
-import { LeaveModule } from './components/modules/LeaveModule';
-import { LeaveApprovalPanel } from './components/modules/LeaveApprovalPanel';
-import { WelfareProposalModule } from './components/modules/WelfareProposalModule';
-import { WelfareApprovalPanel } from './components/modules/WelfareApprovalPanel';
 import { UrgentNoticeModal } from './components/common/UrgentNoticeModal';
+import { UserRole } from './types';
+import { Loader2, ShieldAlert } from 'lucide-react';
+
+// Lazy-loaded onboarding & dashboards
+const CompleteProfilePage = lazy(() =>
+  import('./components/auth/CompleteProfilePage').then((m) => ({ default: m.CompleteProfilePage }))
+);
+const AdminDashboard = lazy(() =>
+  import('./components/dashboard/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
+const HodDashboard = lazy(() =>
+  import('./components/dashboard/HodDashboard').then((m) => ({ default: m.HodDashboard }))
+);
+const FacultyDashboard = lazy(() =>
+  import('./components/dashboard/FacultyDashboard').then((m) => ({ default: m.FacultyDashboard }))
+);
+const LabAssistantDashboard = lazy(() =>
+  import('./components/dashboard/LabAssistantDashboard').then((m) => ({ default: m.LabAssistantDashboard }))
+);
+const StudentDashboard = lazy(() =>
+  import('./components/dashboard/StudentDashboard').then((m) => ({ default: m.StudentDashboard }))
+);
+const CaretakerDashboard = lazy(() =>
+  import('./components/dashboard/CaretakerDashboard').then((m) => ({ default: m.CaretakerDashboard }))
+);
+
+// Lazy-loaded feature modules & floating AI companion
+const AttendanceModule = lazy(() =>
+  import('./components/modules/AttendanceModule').then((m) => ({ default: m.AttendanceModule }))
+);
+const MarksModule = lazy(() =>
+  import('./components/modules/MarksModule').then((m) => ({ default: m.MarksModule }))
+);
+const SyllabusModule = lazy(() =>
+  import('./components/modules/SyllabusModule').then((m) => ({ default: m.SyllabusModule }))
+);
+const WorkloadModule = lazy(() =>
+  import('./components/modules/WorkloadModule').then((m) => ({ default: m.WorkloadModule }))
+);
+const DepartmentsModule = lazy(() =>
+  import('./components/modules/DepartmentsModule').then((m) => ({ default: m.DepartmentsModule }))
+);
+const UsersModule = lazy(() =>
+  import('./components/modules/UsersModule').then((m) => ({ default: m.UsersModule }))
+);
+const QueriesModule = lazy(() =>
+  import('./components/modules/QueriesModule').then((m) => ({ default: m.QueriesModule }))
+);
+const InnovationHubModule = lazy(() =>
+  import('./components/modules/InnovationHubModule').then((m) => ({ default: m.InnovationHubModule }))
+);
+const ReportsModule = lazy(() =>
+  import('./components/modules/ReportsModule').then((m) => ({ default: m.ReportsModule }))
+);
+const AnnouncementsModule = lazy(() =>
+  import('./components/modules/AnnouncementsModule').then((m) => ({ default: m.AnnouncementsModule }))
+);
+const LabOperationsModule = lazy(() =>
+  import('./components/modules/LabOperationsModule').then((m) => ({ default: m.LabOperationsModule }))
+);
+const MasterNotesModule = lazy(() =>
+  import('./components/modules/MasterNotesModule').then((m) => ({ default: m.MasterNotesModule }))
+);
+const ProfileModule = lazy(() =>
+  import('./components/modules/ProfileModule').then((m) => ({ default: m.ProfileModule }))
+);
+const FloatingStudyCompanion = lazy(() =>
+  import('./components/companion/FloatingStudyCompanion').then((m) => ({ default: m.FloatingStudyCompanion }))
+);
+const ClassroomsModule = lazy(() =>
+  import('./components/modules/ClassroomsModule').then((m) => ({ default: m.ClassroomsModule }))
+);
+const MentorInsightModule = lazy(() =>
+  import('./components/modules/MentorInsightModule').then((m) => ({ default: m.MentorInsightModule }))
+);
+const AllocatedCoursesModule = lazy(() =>
+  import('./components/modules/AllocatedCoursesModule').then((m) => ({ default: m.AllocatedCoursesModule }))
+);
+const OutingModule = lazy(() =>
+  import('./components/modules/OutingModule').then((m) => ({ default: m.OutingModule }))
+);
+const CaretakerOutingPanel = lazy(() =>
+  import('./components/modules/CaretakerOutingPanel').then((m) => ({ default: m.CaretakerOutingPanel }))
+);
+const GateScannerPanel = lazy(() =>
+  import('./components/modules/GateScannerPanel').then((m) => ({ default: m.GateScannerPanel }))
+);
+const ComplaintsModule = lazy(() =>
+  import('./components/modules/ComplaintsModule').then((m) => ({ default: m.ComplaintsModule }))
+);
+const ComplaintResolutionPanel = lazy(() =>
+  import('./components/modules/ComplaintResolutionPanel').then((m) => ({ default: m.ComplaintResolutionPanel }))
+);
+const LeaveModule = lazy(() =>
+  import('./components/modules/LeaveModule').then((m) => ({ default: m.LeaveModule }))
+);
+const LeaveApprovalPanel = lazy(() =>
+  import('./components/modules/LeaveApprovalPanel').then((m) => ({ default: m.LeaveApprovalPanel }))
+);
+const WelfareProposalModule = lazy(() =>
+  import('./components/modules/WelfareProposalModule').then((m) => ({ default: m.WelfareProposalModule }))
+);
+const WelfareApprovalPanel = lazy(() =>
+  import('./components/modules/WelfareApprovalPanel').then((m) => ({ default: m.WelfareApprovalPanel }))
+);
+
+const ModuleLoadingFallback: React.FC<{ fullScreen?: boolean }> = ({ fullScreen = false }) => (
+  <div
+    className={
+      fullScreen
+        ? 'min-h-screen bg-[#F4F8F5] flex items-center justify-center p-6'
+        : 'bg-white/80 border border-slate-200/80 rounded-2xl p-10 flex items-center justify-center gap-3 text-slate-600 shadow-xs'
+    }
+  >
+    <Loader2 className="w-5 h-5 animate-spin text-emerald-700" />
+    <span className="text-sm font-semibold">Loading module...</span>
+  </div>
+);
 
 const AppContent: React.FC = () => {
   const { authState, currentRole, actualRole, currentUser } = useAuth();
@@ -173,7 +252,11 @@ const AppContent: React.FC = () => {
   );
 
   if (currentUser && actualRole !== 'admin' && ((!isProfileExplicitlyComplete && currentUser.isProfileComplete === false) || needsSubjectOnboarding)) {
-    return <CompleteProfilePage />;
+    return (
+      <Suspense fallback={<ModuleLoadingFallback fullScreen />}>
+        <CompleteProfilePage />
+      </Suspense>
+    );
   }
 
   // 3. Authorized View: Render role-specific dashboard when tab is 'dashboard'
@@ -399,12 +482,16 @@ const AppContent: React.FC = () => {
         {/* Dynamic Page Content */}
         <main className="flex-1 p-4 sm:p-6 lg:p-7 max-w-7xl w-full mx-auto">
           <FirebaseRulesBanner />
-          {renderContent()}
+          <Suspense fallback={<ModuleLoadingFallback />}>
+            {renderContent()}
+          </Suspense>
         </main>
       </div>
 
       {/* Floating AI Study Companion (Bottom-Right) */}
-      <FloatingStudyCompanion />
+      <Suspense fallback={null}>
+        <FloatingStudyCompanion />
+      </Suspense>
 
       {/* Urgent Circular Pop-up Modal for other users */}
       <UrgentNoticeModal onNavigateToAnnouncements={() => setCurrentTab('announcements')} />

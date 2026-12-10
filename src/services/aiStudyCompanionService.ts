@@ -1,19 +1,4 @@
-import { GoogleGenAI } from '@google/genai';
-
-// Initialize Gemini SDK with runtime env var if available
-const apiKey =
-  (typeof process !== 'undefined' && process.env?.GEMINI_API_KEY) ||
-  (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_GEMINI_API_KEY) ||
-  '';
-
-let aiInstance: GoogleGenAI | null = null;
-if (apiKey) {
-  try {
-    aiInstance = new GoogleGenAI({ apiKey });
-  } catch (err) {
-    console.warn('Gemini initialization skipped:', err);
-  }
-}
+import { requestAuthenticatedAiAssistant, withOfflineAiNotice } from './aiApiClient';
 
 export interface ChatMessage {
   id: string;
@@ -215,38 +200,27 @@ export async function askStudyCompanion(
     };
   }
 
-  // 1. If Gemini AI instance is configured, try live AI generation
-  if (aiInstance) {
-    try {
-      const systemPrompt = buildSystemPrompt(context);
+  // 1. Route live AI requests strictly through the authenticated server /api/ai-assistant proxy
+  const systemPrompt = buildSystemPrompt(context);
+  const apiResult = await requestAuthenticatedAiAssistant({
+    mode: 'companion',
+    prompt: query,
+    systemPrompt,
+    history: history.slice(-6).map((m) => ({ sender: m.sender, text: m.text }))
+  });
 
-      // Build context history window (last 6 messages)
-      const recentHistory = history.slice(-6).map(m => `${m.sender === 'user' ? 'Student' : 'AI Companion'}: ${m.text}`).join('\n\n');
-
-      const fullPrompt = `${systemPrompt}\n\nCONVERSATION HISTORY:\n${recentHistory}\n\nCurrent Student Query: ${query}`;
-
-      const response = await aiInstance.models.generateContent({
-        model: 'gemini-2.5-flash',
-        contents: fullPrompt
-      });
-
-      if (response.text && response.text.trim()) {
-        const text = response.text.trim();
-        return {
-          text,
-          intent,
-          suggestedFollowUps: generateFollowUps(query, intent, context)
-        };
-      }
-    } catch (err) {
-      console.warn('Gemini AI call failed, gracefully switching to local engineering study engine:', err);
-    }
+  if (apiResult.ok && apiResult.text) {
+    return {
+      text: apiResult.text,
+      intent,
+      suggestedFollowUps: generateFollowUps(query, intent, context)
+    };
   }
 
   // 2. Intelligent Built-in Engineering Knowledge Engine (Fallback & Instant Offline Mode)
   const localResponse = generateLocalEngineeringResponse(query, intent, context, history);
   return {
-    text: localResponse.text,
+    text: withOfflineAiNotice(localResponse.text, apiResult.errorMessage),
     intent,
     suggestedFollowUps: localResponse.suggestedFollowUps
   };
