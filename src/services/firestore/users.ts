@@ -57,6 +57,62 @@ export async function getUserById(userId: string): Promise<UserProfile | null> {
   }
 }
 
+async function withSingleRetry<T>(operation: () => Promise<T>, delayMs = 250): Promise<T> {
+  try {
+    return await operation();
+  } catch (firstError) {
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    return await operation();
+  }
+}
+
+/**
+ * Fetches `users/{userId}` with 1 automatic retry on transient failures.
+ * Never masks persistent errors as `{ exists: false }`, preventing accidental overwrites.
+ */
+export async function fetchUserDocWithRetry(
+  userId: string
+): Promise<{ exists: boolean; id: string; data: (UserProfile & Record<string, any>) | null }> {
+  if (!userId || !userId.trim()) {
+    return { exists: false, id: '', data: null };
+  }
+  const cleanUid = userId.trim();
+  const snap = await withSingleRetry(() => getDoc(doc(db, COLLECTION, cleanUid)));
+  if (!snap.exists()) {
+    return { exists: false, id: snap.id, data: null };
+  }
+  return {
+    exists: true,
+    id: snap.id,
+    data: { id: snap.id, ...snap.data() } as UserProfile & Record<string, any>,
+  };
+}
+
+/**
+ * Strictly looks up a user by normalized email with 1 automatic retry.
+ * Throws on persistent network/Firestore failures instead of returning `null`.
+ */
+export async function getUserByExactEmailStrict(
+  email: string
+): Promise<(UserProfile & Record<string, any>) | null> {
+  const normEmail = (email || '').trim().toLowerCase();
+  if (!normEmail) return null;
+  return await withSingleRetry(async () => {
+    const q = query(collection(db, COLLECTION), where('email', '==', normEmail));
+    const snap = await getDocs(q);
+    if (!snap.empty) {
+      const d = snap.docs[0];
+      return { id: d.id, ...d.data() } as UserProfile & Record<string, any>;
+    }
+    const allSnap = await getDocs(collection(db, COLLECTION));
+    const matchedDoc = allSnap.docs.find(
+      (d) => String(d.data()?.email || '').trim().toLowerCase() === normEmail
+    );
+    if (!matchedDoc) return null;
+    return { id: matchedDoc.id, ...matchedDoc.data() } as UserProfile & Record<string, any>;
+  });
+}
+
 export async function getUserByExactEmail(email: string): Promise<UserProfile | null> {
   const normEmail = (email || '').trim().toLowerCase();
   if (!normEmail) return null;

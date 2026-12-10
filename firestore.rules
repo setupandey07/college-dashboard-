@@ -59,6 +59,25 @@ service cloud.firestore {
       );
     }
 
+    function isCaretaker() {
+      return isSignedIn() && getUserRole() == 'caretaker';
+    }
+
+    function isFaculty() {
+      return isSignedIn() && getUserRole() == 'faculty';
+    }
+
+    function isHod() {
+      return isSignedIn() && getUserRole() == 'hod';
+    }
+
+    function isSecurityGuard() {
+      return isSignedIn() && getUserRole() == 'security_guard';
+    }
+
+    function isAssociateDean() {
+      return isSignedIn() && getUserRole() == 'associate_dean';
+    }
     function getUserDeptCode() {
       return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
         ? (
@@ -67,6 +86,48 @@ service cloud.firestore {
               : get(/databases/$(database)/documents/users/$(request.auth.uid)).data.department
           )
         : '';
+    }
+
+    function isIncomingDeptMatch() {
+      return request.resource != null && (
+        incoming().departmentCode == getUserDeptCode() ||
+        incoming().department == getUserDeptCode()
+      );
+    }
+
+    function isExistingDeptMatch() {
+      return resource != null && (
+        existing().departmentCode == getUserDeptCode() ||
+        existing().department == getUserDeptCode()
+      );
+    }
+
+    function isExistingFacultyMatch() {
+      return resource != null && existing().facultyId == request.auth.uid;
+    }
+
+    function isDeptScopedFacultyOrHod() {
+      return isAdmin() || (
+        isFacultyOrHod() && (
+          isIncomingDeptMatch() || isExistingDeptMatch()
+        )
+      );
+    }
+
+    function isDeptScopedAssessmentOrMarkWrite() {
+      return isAdmin() || (
+        isFacultyOrHod() && (
+          (getUserRole() == 'hod' && (
+            isIncomingDeptMatch() || isExistingDeptMatch()
+          )) ||
+          (getUserRole() == 'faculty' && (
+            (request.resource != null && incoming().facultyId == request.auth.uid) ||
+            isExistingFacultyMatch()
+          ) && (
+            isIncomingDeptMatch() || isExistingDeptMatch()
+          ))
+        )
+      );
     }
 
     // 1. System Metadata & Health Connection Check
@@ -309,50 +370,30 @@ service cloud.firestore {
     // 7. Assessments & Marks (Strictly protected from student mutation; role, faculty, and department scoped)
     match /assessments/{assessmentId} {
       allow read: if isSignedIn();
-      allow write: if isAdmin() || (
+      allow create, update: if isDeptScopedAssessmentOrMarkWrite();
+      allow delete: if isAdmin() || (
         isFacultyOrHod() && (
-          (getUserRole() == 'hod' && (
-            incoming().departmentCode == getUserDeptCode() || 
-            incoming().department == getUserDeptCode() ||
-            existing().departmentCode == getUserDeptCode() ||
-            existing().department == getUserDeptCode()
-          )) ||
-          (getUserRole() == 'faculty' && (
-            (incoming().facultyId == request.auth.uid || existing().facultyId == request.auth.uid) &&
-            (
-              incoming().departmentCode == getUserDeptCode() || 
-              incoming().department == getUserDeptCode() ||
-              existing().departmentCode == getUserDeptCode() ||
-              existing().department == getUserDeptCode()
-            )
-          ))
+          (getUserRole() == 'hod' && isExistingDeptMatch()) ||
+          (getUserRole() == 'faculty' && isExistingFacultyMatch() && isExistingDeptMatch())
         )
       );
     }
 
     match /marks/{markId} {
       allow read: if isSignedIn();
-      allow write: if isFacultyOrHod() || isAdmin();
+      allow create, update: if isDeptScopedAssessmentOrMarkWrite();
+      allow delete: if isAdmin() || (
+        isFacultyOrHod() && (
+          (getUserRole() == 'hod' && isExistingDeptMatch()) ||
+          (getUserRole() == 'faculty' && isExistingFacultyMatch() && isExistingDeptMatch())
+        )
+      );
     }
 
     match /studentMarks/{studentMarkId} {
       allow read: if isSignedIn();
-      allow write: if isAdmin() || (
-        isFacultyOrHod() && (
-          (getUserRole() == 'hod' && (
-            incoming().departmentCode == getUserDeptCode() || 
-            incoming().department == getUserDeptCode() ||
-            existing().departmentCode == getUserDeptCode() ||
-            existing().department == getUserDeptCode()
-          )) ||
-          (getUserRole() == 'faculty' && (
-            incoming().departmentCode == getUserDeptCode() || 
-            incoming().department == getUserDeptCode() ||
-            existing().departmentCode == getUserDeptCode() ||
-            existing().department == getUserDeptCode()
-          ))
-        )
-      );
+      allow create, update: if isDeptScopedFacultyOrHod();
+      allow delete: if isAdmin() || (isFacultyOrHod() && isExistingDeptMatch());
     }
 
     // 8. Queries & Grievances (Strict Student A <-> Faculty B Isolation)
@@ -422,7 +463,7 @@ service cloud.firestore {
     match /problems/{problemId} {
       allow read: if isSignedIn();
       allow create: if isSignedIn();
-      allow update: if isSignedIn();
+      allow update: if isFacultyOrHod() || isAdmin();
       allow delete: if isAdmin();
 
       match /comments/{commentId} {
@@ -432,7 +473,7 @@ service cloud.firestore {
       }
     }
 
-    // 10. Announcements & Circulars
+    // 10. Official Circulars & Announcements
     match /announcements/{announcementId} {
       allow read: if isSignedIn();
       allow write: if getUserRole() == 'hod' || isAdmin();
@@ -444,10 +485,13 @@ service cloud.firestore {
       allow write: if isLabStaff() || isAdmin();
     }
 
-    // 12. Faculty Workloads
+    // 12. Faculty Workloads (Admin/HOD or self-assigned faculty record)
     match /workloads/{facultyId} {
       allow read: if isSignedIn();
-      allow write: if isFacultyOrHod() || isAdmin();
+      allow create, update: if isAdmin() || getUserRole() == 'hod' || (
+        getUserRole() == 'faculty' && request.auth.uid == facultyId
+      );
+      allow delete: if isAdmin() || getUserRole() == 'hod';
     }
 
     // 13. Private Notifications (Strict Recipient Isolation)
@@ -472,10 +516,11 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // 15. Timetables Collection (Class / Section weekly schedule)
+    // 15. Timetables Collection (Class / Section weekly schedule; strictly department-scoped)
     match /timetables/{sectionId} {
       allow read: if isSignedIn();
-      allow write: if isFacultyOrHod() || isAdmin();
+      allow create, update: if isDeptScopedFacultyOrHod();
+      allow delete: if isAdmin() || (getUserRole() == 'hod' && isExistingDeptMatch());
     }
 
     // 16. Academic Batches Collection
@@ -520,14 +565,6 @@ service cloud.firestore {
       );
     }
 
-    // 18. Official Circulars & Senate Announcements (Institutional Notice Board)
-    match /announcements/{announcementId} {
-      // All authenticated campus members can view circulars
-      allow read: if isSignedIn();
-      // Only Admin and authorized HODs can publish, modify, or delete official circulars
-      allow write: if getUserRole() == 'hod' || isAdmin();
-    }
-
     // 19. Accreditation Cycles Collection
     match /accreditationCycles/{cycleId} {
       allow read: if isSignedIn() && (isFacultyOrHod() || isAdmin());
@@ -563,6 +600,239 @@ service cloud.firestore {
           && resource.data.departmentCode == getUserDeptCode()
         );
       allow create, update, delete: if false;
+    }
+
+    // 22. Non-Local Outing Requests & Caretaker-Signed Gate Passes
+    match /outingRequests/{requestId} {
+      function isValidSecurityGuardGateUpdate() {
+        return isSecurityGuard()
+          && resource != null
+          && existing().status == 'approved'
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'gateStatus',
+            'checkedOutAt',
+            'checkedOutByUid',
+            'checkedOutByName',
+            'checkedInAt',
+            'checkedInByUid',
+            'checkedInByName',
+            'gateRemarks',
+            'updatedAt'
+          ])
+          && (
+            (
+              incoming().gateStatus == 'checked_out' &&
+              (!('gateStatus' in existing()) || existing().gateStatus == 'not_departed') &&
+              incoming().checkedOutByUid == request.auth.uid
+            ) ||
+            (
+              incoming().gateStatus == 'checked_in' &&
+              ('gateStatus' in existing()) &&
+              existing().gateStatus == 'checked_out' &&
+              incoming().checkedInByUid == request.auth.uid
+            )
+          );
+      }
+
+      allow read: if isSignedIn() && (
+        (resource != null && resource.data.studentUid == request.auth.uid) ||
+        isCaretaker() ||
+        isSecurityGuard() ||
+        isAdmin()
+      );
+      allow create: if isSignedIn()
+        && getUserRole() == 'student'
+        && incoming().studentUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().outingType == 'non-local'
+        && !incoming().keys().hasAny([
+          'passCode',
+          'caretakerUid',
+          'caretakerName',
+          'caretakerSignatureDataUrl',
+          'verifiedAt',
+          'gateStatus',
+          'checkedOutAt',
+          'checkedOutByUid',
+          'checkedOutByName',
+          'checkedInAt',
+          'checkedInByUid',
+          'checkedInByName',
+          'gateRemarks'
+        ]);
+      allow update: if isCaretaker() || isAdmin() || isValidSecurityGuardGateUpdate();
+      allow delete: if isAdmin();
+    }
+
+    // 23. Immutable Main Gate QR Scan Audit Logs
+    match /gateScanLogs/{logId} {
+      allow read: if isSecurityGuard() || isCaretaker() || isHod() || isAdmin();
+      allow create: if (isSecurityGuard() || isAdmin())
+        && incoming().guardUid == request.auth.uid
+        && incoming().action in ['check_out', 'check_in'];
+      allow update, delete: if false;
+    }
+
+    // 24. Student Complaints & Campus Problem Helpdesk
+    match /campusComplaints/{complaintId} {
+      function isComplaintOwnerStudent() {
+        return isSignedIn()
+          && getUserRole() == 'student'
+          && resource != null
+          && existing().studentUid == request.auth.uid;
+      }
+
+      function isStudentComplaintRatingUpdate() {
+        return existing().status == 'resolved'
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'studentRating',
+            'studentFeedback',
+            'updatedAt'
+          ])
+          && incoming().studentRating is int
+          && incoming().studentRating >= 1
+          && incoming().studentRating <= 5
+          && (
+            !incoming().diff(existing()).affectedKeys().hasAny(['studentFeedback']) ||
+            (incoming().studentFeedback is string && incoming().studentFeedback.size() <= 500)
+          );
+      }
+
+      function isStudentComplaintReopenUpdate() {
+        return (existing().status == 'resolved' || existing().status == 'rejected')
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status',
+            'reopenCount',
+            'reopenReason',
+            'updatedAt'
+          ])
+          && incoming().status == 'open'
+          && incoming().reopenReason is string
+          && incoming().reopenReason.matches('[\\s\\S]*\\S[\\s\\S]*')
+          && incoming().reopenReason.size() <= 500
+          && incoming().reopenCount is int
+          && incoming().reopenCount == (
+            ('reopenCount' in existing() && existing().reopenCount is int)
+              ? existing().reopenCount
+              : 0
+          ) + 1
+          && incoming().reopenCount <= 2;
+      }
+
+      allow read: if isSignedIn() && (
+        (resource != null && resource.data.studentUid == request.auth.uid) ||
+        isAdmin() ||
+        isHod() ||
+        isCaretaker()
+      );
+      allow create: if isSignedIn()
+        && getUserRole() == 'student'
+        && incoming().studentUid == request.auth.uid
+        && incoming().status == 'open'
+        && !incoming().keys().hasAny([
+          'assignedToRole',
+          'handledByUid',
+          'handledByName',
+          'resolutionRemarks',
+          'resolvedAt',
+          'studentRating',
+          'studentFeedback',
+          'reopenCount',
+          'reopenReason'
+        ]);
+      allow update: if isAdmin() || isHod() || isCaretaker() || (
+        isComplaintOwnerStudent() && (
+          isStudentComplaintRatingUpdate() ||
+          isStudentComplaintReopenUpdate()
+        )
+      );
+      allow delete: if isAdmin();
+    }
+
+    // 25. Student Medical & On-Duty (OD) Leave Requests
+    match /studentLeaveRequests/{leaveId} {
+      allow read: if isSignedIn() && (
+        (resource != null && resource.data.studentUid == request.auth.uid) ||
+        isFaculty() ||
+        isHod() ||
+        isAdmin()
+      );
+      allow create: if isSignedIn()
+        && getUserRole() == 'student'
+        && incoming().studentUid == request.auth.uid
+        && incoming().status == 'submitted'
+        && incoming().totalDays is int
+        && incoming().totalDays >= 1
+        && incoming().documentUrl is string
+        && incoming().documentUrl.matches('[\\s\\S]*\\S[\\s\\S]*')
+        && !incoming().keys().hasAny([
+          'facultyReviewerUid',
+          'facultyReviewerName',
+          'facultyRemarks',
+          'approvedByUid',
+          'approvedByName',
+          'approverRole',
+          'finalRemarks',
+          'reviewedAt',
+          'attendanceSynced'
+        ]);
+      allow update: if (
+        (isHod() || isAdmin())
+        && incoming().status in ['faculty_recommended', 'approved', 'rejected']
+      ) || (
+        isFaculty()
+        && incoming().status in ['faculty_recommended', 'rejected']
+        && !incoming().diff(existing()).affectedKeys().hasAny([
+          'studentUid',
+          'studentName',
+          'usn',
+          'departmentCode',
+          'documentUrl',
+          'approvedByUid',
+          'approvedByName',
+          'approverRole',
+          'finalRemarks',
+          'attendanceSynced'
+        ])
+      );
+      allow delete: if isAdmin();
+    }
+
+    // 26. Associate Dean & Student Welfare Proposals (Club Events, Budget & Venue Booking)
+    match /welfareProposals/{proposalId} {
+      allow read: if isSignedIn() && (
+        isAssociateDean() ||
+        getUserRole() == 'hod' ||
+        isAdmin() ||
+        (resource != null && (
+          existing().submittedByUid == request.auth.uid ||
+          existing().status in ['approved', 'under_review']
+        ))
+      );
+
+      allow create: if isSignedIn() &&
+        getUserRole() == 'student' &&
+        incoming().submittedByUid == request.auth.uid &&
+        incoming().status == 'submitted' &&
+        incoming().requestedBudgetInr is number &&
+        incoming().requestedBudgetInr >= 0 &&
+        incoming().expectedParticipants is number &&
+        incoming().expectedParticipants >= 1 &&
+        !incoming().keys().hasAny([
+          'approvedBudgetInr',
+          'reviewedByUid',
+          'reviewedByName',
+          'reviewerRole',
+          'reviewRemarks',
+          'reviewedAt'
+        ]);
+
+      allow update: if (isAssociateDean() || isAdmin()) &&
+        resource != null &&
+        incoming().submittedByUid == existing().submittedByUid &&
+        incoming().status in ['submitted', 'under_review', 'approved', 'revision_requested', 'rejected'];
+
+      allow delete: if isAdmin();
     }
   }
 }

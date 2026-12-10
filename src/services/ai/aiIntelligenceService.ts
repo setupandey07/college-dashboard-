@@ -1,6 +1,6 @@
-import { GoogleGenAI } from '@google/genai';
+import { requestAuthenticatedAiAssistant, withOfflineAiNotice } from '../aiApiClient';
 import { UserRole } from '../../types';
-import { ScopedAcademicContext, AiIntelligenceResponse } from './types';
+import { ScopedAcademicContext, AiIntelligenceResponse, AiResponseSource } from './types';
 import { detectAcademicIntent } from './intentRouter';
 import {
   calculateStudentAttendance,
@@ -19,20 +19,7 @@ import {
   formatAdminSummaryResponse
 } from './formatters';
 
-// Initialize Gemini SDK with runtime env var if available
-const apiKey =
-  (typeof process !== 'undefined' && process.env?.GEMINI_API_KEY) ||
-  (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_GEMINI_API_KEY) ||
-  '';
-
-let aiInstance: GoogleGenAI | null = null;
-if (apiKey) {
-  try {
-    aiInstance = new GoogleGenAI({ apiKey });
-  } catch (err) {
-    console.warn('Gemini initialization skipped:', err);
-  }
-}
+// AI calls execute strictly via /api/ai-assistant on the server (no client Gemini keys)
 
 const SAFETY_REFUSAL_RESPONSE = `I'm here to help with your studies, academics, career, and student support. Let's keep the conversation focused on that. 🙂
 
@@ -48,10 +35,17 @@ Would you like to:
 export async function queryAcademicIntelligence(
   query: string,
   context: ScopedAcademicContext,
-  history: Array<{ sender: 'user' | 'ai'; text: string }> = []
+  history: Array<{ role?: 'user' | 'model'; sender?: 'user' | 'ai' | 'assistant'; text: string }> = []
 ): Promise<AiIntelligenceResponse> {
   const role = context.role;
   const intent = detectAcademicIntent(query, role);
+  const normalizedHistory = history
+    .slice(-8)
+    .filter((m) => m && typeof m.text === 'string' && m.text.trim().length > 0)
+    .map((m) => ({
+      role: (m.role || (m.sender === 'user' ? 'user' : 'model')) as 'user' | 'model',
+      text: m.text.trim().slice(0, 2000)
+    }));
 
   // 1. Safety Guardrail
   if (intent === 'safety_violation') {
@@ -59,13 +53,15 @@ export async function queryAcademicIntelligence(
       text: SAFETY_REFUSAL_RESPONSE,
       intent: 'safety_violation',
       suggestedFollowUps: getRoleSuggestedFollowUps(role),
-      hasRealData: true
+      hasRealData: true,
+      responseSource: 'verified_analytics'
     };
   }
 
   // 2. Compute Scoped Deterministic Analytics according to detected intent
   let responseText = '';
   let calculatedMetrics: Record<string, any> | undefined;
+  let responseSource: AiResponseSource = 'verified_analytics';
 
   switch (intent) {
     case 'student_attendance':
@@ -133,11 +129,31 @@ You can communicate directly with ${mentor.name} by clicking the **[Ask My Mento
 
     case 'student_exam_prep': {
       const marksCalc = calculateStudentMarksPerformance(context);
+      const attCalc = calculateStudentAttendance(context);
       const enrolled = context.student?.enrolledSubjects || [];
       const weakSubs = marksCalc.needsAttentionSubjects.concat(marksCalc.criticalSubjects);
       const focusSub = weakSubs.length > 0 ? weakSubs[0].subject : (enrolled[0]?.name || 'Core Engineering');
 
-      responseText = `### Comprehensive Exam Preparation Cadence
+      const examPrompt = `You are helping NIT AP student ${context.user.name} (${context.user.departmentCode || 'Engineering'}) prepare for exams.
+GROUNDED RECORDS:
+- Overall Attendance: ${attCalc.currentPct}% (${attCalc.attended}/${attCalc.conducted})
+- Enrolled Subjects: ${enrolled.map(s => `${s.name} (${s.code})`).join(', ') || 'Core Engineering'}
+- Priority / Weak Subjects: ${weakSubs.map(w => `${w.subject} (${w.score}%)`).join(', ') || focusSub}
+Tailor the answer directly to the user's requested timeframe/subject accurately.`;
+
+      const liveExam = await requestAuthenticatedAiAssistant({
+        mode: 'intelligence',
+        prompt: query,
+        systemPrompt: examPrompt,
+        history: normalizedHistory
+      });
+
+      if (liveExam.ok && liveExam.text) {
+        responseText = liveExam.text;
+        responseSource = 'live_gemini';
+      } else {
+        responseText = withOfflineAiNotice(
+          `### Comprehensive Exam Preparation Cadence
 Targeting upcoming semester Continuous Internal Assessments (CIA) and Final Examinations.
 
 ### 1. High-Priority Focus Area
@@ -145,13 +161,13 @@ Targeting upcoming semester Continuous Internal Assessments (CIA) and Final Exam
 - **Benchmark Goal**: Maintain average score $\\ge 60\\%$ to secure optimal semester grades.
 
 ### 2. Structured Revision Framework
-- **Days 1–3 (Core Concepts & Derivations)**: Re-derive all fundamental equations from Units 1 and 2.
-- **Days 4–6 (Numerical Problem Solving)**: Solve textbook exercise numericals and past 3 years' question papers.
-- **Days 7–8 (Timed Mock Assessment)**: Self-timed 90-minute mock examination without reference notes.
-- **Days 9–10 (Formula Consolidation)**: Rapid formula review and doubt resolution with faculty.
-
-### 3. Immediate Action Today
-Begin with ${focusSub} Unit 1 summary notes and practice 3 key numerical problems before evening.`;
+- **Day 1 (Core Concepts & Derivations)**: Re-derive all fundamental equations from Units 1 and 2.
+- **Day 2 (Numerical Problem Solving)**: Solve textbook exercise numericals and past question papers.
+- **Day 3 (Timed Mock & Formula Review)**: Self-timed mock test and rapid formula consolidation.`,
+          liveExam.errorMessage
+        );
+        responseSource = 'offline_fallback';
+      }
       calculatedMetrics = { focusSub, weakSubs };
       break;
     }
@@ -179,25 +195,41 @@ Begin with ${focusSub} Unit 1 summary notes and practice 3 key numerical problem
       const weakSubj = marksCalc.needsAttentionSubjects.concat(marksCalc.criticalSubjects);
       const targetSub = weakSubj.length > 0 ? weakSubj[0].subject : 'Core Engineering Subjects';
 
-      responseText = `### Goal
-Raise academic performance and ensure 100% exam eligibility before semester finals.
+      const planPrompt = `You are creating a customized study/revision plan for NIT AP student ${context.user.name} (${context.user.departmentCode || 'Engineering'}).
+GROUNDED RECORDS:
+- Overall Attendance: ${attCalc.currentPct}% (${attCalc.attended}/${attCalc.conducted})
+- Priority Weak Subjects: ${weakSubj.map(w => `${w.subject} (${w.score}%)`).join(', ') || targetSub}
+- Missed Syllabus Topics Count: ${missedCalc.identifiedTopics.length}
+Follow the exact timeframe requested in the user's message (e.g., 3-day plan vs 7-day plan).`;
 
-### Available Time
-7-Day Structured Cadence (2 to 2.5 hours per evening).
+      const livePlan = await requestAuthenticatedAiAssistant({
+        mode: 'intelligence',
+        prompt: query,
+        systemPrompt: planPrompt,
+        history: normalizedHistory
+      });
+
+      if (livePlan.ok && livePlan.text) {
+        responseText = livePlan.text;
+        responseSource = 'live_gemini';
+      } else {
+        responseText = withOfflineAiNotice(
+          `### Goal
+Raise academic performance and ensure 100% exam eligibility before semester finals.
 
 ### Priority Topics
 1. **${targetSub}**: Focus on high-weightage derivations and numerical assignments.
-2. **Attendance Maintenance**: Attend all scheduled classes tomorrow to preserve $\\ge 75\\%$.
+2. **Attendance Maintenance**: Attend scheduled classes to preserve $\\ge 75\\%$.
 ${missedCalc.identifiedTopics.length > 0 ? `3. **Missed Topics Catch-Up**: Review ${missedCalc.identifiedTopics[0].topicTitle}.` : '3. **Formula Revision**: Consolidate formula sheet across evaluated units.'}
 
-### Daily Plan
-- **Days 1–2**: Solve past 3 years' question paper problems for ${targetSub}.
-- **Days 3–4**: Complete laboratory assignments and verify viva formulas.
-- **Days 5–6**: Self-timed mock test for Unit 2 and Unit 3.
-- **Day 7**: Comprehensive formula revision and restful mental preparation.
-
-### Revision
-- Keep a 2-page handwritten formula summary sheet for rapid morning review.`;
+### Revision Schedule
+- **Day 1**: High-weightage concepts & past paper problems for ${targetSub}.
+- **Day 2**: Lab derivations, numericals, and missed unit notes.
+- **Day 3**: Timed practice problems and 2-page formula sheet review.`,
+          livePlan.errorMessage
+        );
+        responseSource = 'offline_fallback';
+      }
       calculatedMetrics = { attCalc, marksCalc, missedCalc };
       break;
     }
@@ -401,16 +433,13 @@ University guidelines require all academic evaluation discrepancies to receive t
     case 'career':
     case 'general':
     default: {
-      // 3. Grounded Gemini integration with Scoped Database Records
-      if (aiInstance) {
-        try {
-          const dept = context.user.departmentCode || context.user.department || 'Engineering';
-          const recentHistory = history.slice(-6).map(m => `${m.sender === 'user' ? 'User' : 'AcademicCore AI'}: ${m.text}`).join('\n\n');
+      // 3. Authenticated server-side Gemini proxy with Scoped Database Records
+      const dept = context.user.departmentCode || context.user.department || 'Engineering';
 
-          // Build grounded academic data snapshot
-          let groundedDataSummary = '';
-          if (role === 'student' && context.student) {
-            groundedDataSummary = `STUDENT REAL DATA:
+      // Build grounded academic data snapshot
+      let groundedDataSummary = '';
+      if (role === 'student' && context.student) {
+        groundedDataSummary = `STUDENT REAL DATA:
 - Overall Attendance: ${context.student.overallAttendancePct}% (${context.student.totalAttended} attended out of ${context.student.totalConducted} conducted)
 - Attendance Safe: ${context.student.isEligible ? 'Yes (>= 75%)' : 'No (< 75%)'}
 - Enrolled Subjects: ${context.student.resolvedAttendance.map(s => `${s.subjectName} (${s.subjectCode}): ${s.percentage}% (${s.attendedClasses}/${s.totalClasses})`).join(', ') || 'None'}
@@ -418,35 +447,30 @@ University guidelines require all academic evaluation discrepancies to receive t
 - Declared Career Goal: ${context.user.mentorshipProfile?.preferredCareerPath || 'Engineering'}
 - Declared Short-term Goal: ${context.user.mentorshipProfile?.shortTermGoals || 'Academic growth'}
 - Assigned Mentor: ${context.student.mentor ? `${context.student.mentor.name} (${context.student.mentor.department})` : 'Unassigned'}`;
-          } else if (role === 'faculty' && context.faculty) {
-            groundedDataSummary = `FACULTY REAL DATA:
+      } else if (role === 'faculty' && context.faculty) {
+        groundedDataSummary = `FACULTY REAL DATA:
 - Assigned Mentees Count: ${context.faculty.mentees.length}
 - Mentee Names: ${context.faculty.mentees.map(m => `${m.name} (${m.regId || 'USN'})`).join(', ') || 'None'}
 - Assigned Subjects: ${context.faculty.assignedSubjects.map(s => `${s.name} (${s.code})`).join(', ') || 'None'}`;
-          } else if (role === 'hod' && context.hod) {
-            groundedDataSummary = `HOD REAL DATA (${context.hod.departmentCode}):
+      } else if (role === 'hod' && context.hod) {
+        groundedDataSummary = `HOD REAL DATA (${context.hod.departmentCode}):
 - Department Students: ${context.hod.students.length}
 - Department Faculty: ${context.hod.faculty.length}
 - Open Queries: ${context.hod.queries.filter(q => q.status !== 'resolved').length}`;
-          } else if (role === 'admin' && context.admin) {
-            groundedDataSummary = `ADMIN REAL DATA:
+      } else if (role === 'admin' && context.admin) {
+        groundedDataSummary = `ADMIN REAL DATA:
 - Total Departments: ${context.admin.departments.length}
 - Total Students: ${context.admin.totalStudents}
 - Total Faculty: ${context.admin.totalFaculty}`;
-          }
+      }
 
-          const prompt = `You are AcademicCore AI, a senior academic mentor and engineering intelligence assistant.
+      const systemPrompt = `You are AcademicCore AI, a senior academic mentor and engineering intelligence assistant.
 User Role: ${role.toUpperCase()}
 Department: ${dept}
 User: ${context.user.name}
 
 GROUNDED REAL DATABASE RECORDS:
 ${groundedDataSummary}
-
-Query from User: ${query}
-
-Previous context:
-${recentHistory}
 
 INSTRUCTIONS:
 1. Always ground your answers in the real authenticated records above. Never fabricate numbers or names.
@@ -455,21 +479,24 @@ INSTRUCTIONS:
 4. For attendance recovery, use the exact formula N = 3*Conducted - 4*Attended for 75% target.
 5. Provide actionable, supportive guidance tailored to the user's role. Keep tone respectful, encouraging, and academically rigorous.`;
 
-          const result = await aiInstance.models.generateContent({
-            model: 'gemini-2.5-flash',
-            contents: prompt
-          });
+      const apiResult = await requestAuthenticatedAiAssistant({
+        mode: 'intelligence',
+        prompt: query,
+        systemPrompt,
+        history: normalizedHistory
+      });
 
-          if (result.text && result.text.trim()) {
-            responseText = result.text.trim();
-          }
-        } catch (err) {
-          console.warn('Gemini call error, using local fallback:', err);
-        }
+      if (apiResult.ok && apiResult.text) {
+        responseText = apiResult.text;
+        responseSource = 'live_gemini';
       }
 
       if (!responseText) {
-        responseText = generateAcademicEngineeringFallback(query, intent, context);
+        responseText = withOfflineAiNotice(
+          generateAcademicEngineeringFallback(query, intent, context),
+          apiResult.errorMessage
+        );
+        responseSource = 'offline_fallback';
       }
       break;
     }
@@ -480,7 +507,8 @@ INSTRUCTIONS:
     intent,
     suggestedFollowUps: getRoleSuggestedFollowUps(role, intent),
     calculatedMetrics,
-    hasRealData: true
+    hasRealData: true,
+    responseSource
   };
 }
 
@@ -578,6 +606,41 @@ function generateAcademicEngineeringFallback(
 2. **Kirchhoff's Voltage Law (KVL)**:
    $$\\sum V = 0 \\quad \\text{(in any closed circuit loop)}$$
    *Rooted in the Law of Conservation of Energy.*`;
+  }
+
+  if (lower.includes('pid')) {
+    return `### PID Controller Explained Simply
+A **PID (Proportional–Integral–Derivative)** controller adjusts an output automatically to keep a system at its desired **setpoint**:
+- **P (Proportional)**: Reacts to the **current error** ($K_p \\cdot e(t)$) — stronger push when far from target.
+- **I (Integral)**: Accumulates **past error** ($K_i \\int e(t)\\,dt$) — eliminates steady-state offset.
+- **D (Derivative)**: Predicts **error rate of change** ($K_d \\frac{de}{dt}$) — dampens overshoot and oscillation.`;
+  }
+
+  if (lower.includes('outing') || lower.includes('gate pass')) {
+    return `### How to Apply for Non-Local Outing (NIT AP)
+1. Open **Non-Local Outing** in the left sidebar.
+2. Verify your auto-filled USN, hostel block, room number, and contact phone.
+3. Fill destination city, full address, reason, transport mode, future departure & return dates, and parent contact details + consent checkbox.
+4. Submit to generate a pending request -> once your **Hostel Caretaker** verifies parent consent and digitally signs it, open **View Gate Pass** to show the QR pass at the Main Gate.`;
+  }
+
+  if (lower.includes('leave') || lower.includes('medical') || lower.includes('on-duty')) {
+    return `### Medical & On-Duty (OD) Leave Workflow
+1. Open **Medical & OD Leave** in the student sidebar.
+2. Choose category, dates, issuer/organizer, affected course codes, and attach valid PDF/JPG/PNG proof (< 5 MB).
+3. Track two-stage review: **Course Faculty recommends** -> **HOD / Admin issues final approval** and syncs attendance credits.`;
+  }
+
+  if (lower.includes('complaint') || lower.includes('helpdesk')) {
+    return `### Student Complaints & Helpdesk
+1. Open **Complaints & Helpdesk** -> choose category (\`Hostel\`, \`Mess\`, \`Wi-Fi / IT\`, \`Classroom / Lab\`, \`Sanitation\`, \`Ragging / Safety\`) and optional **Submit Anonymously** toggle.
+2. Track your live \`CMP-YYYY-XXXX\` ticket status, 48-hour SLA progress, rate resolution (1–5★), or reopen if unresolved.`;
+  }
+
+  if (lower.includes('biometric') || lower.includes('face')) {
+    return `### Biometric Face Attendance Workflow
+1. **Students:** Open **Official Profile → Face Recognition**, accept consent, and capture 3 head-pose face samples.
+2. **Faculty:** Under **Attendance**, capture/upload class photo evidence, click **Analyze Class Photo** (>= 70% matches suggested Present, rest Absent), manually verify, and approve before committing.`;
   }
 
   return `### AcademicCore Academic Intelligence

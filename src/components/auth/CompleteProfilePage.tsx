@@ -25,7 +25,23 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useAcademicData } from '../../context/AcademicDataContext';
 import { UserProfile, Subject } from '../../types';
-import { sanitizePhoneInput, validatePhoneNumber, handlePhoneKeyDown } from '../../lib/phoneValidation';
+import { sanitizePhoneInput, normalizePrefillPhone, validatePhoneNumber, handlePhoneKeyDown } from '../../lib/phoneValidation';
+import { normalizeLegacyProfileFields } from '../../lib/profileCompletion';
+import {
+  ACADEMIC_SECTIONS,
+  formatAcademicSectionLabel,
+  isValidAcademicSection,
+  toAcademicSectionLabelIfValid
+} from '../../lib/academicConstants';
+
+function deriveAcademicYearFromSemester(sem?: number | string): string {
+  const n = Number(sem);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n <= 2) return '1st Year';
+  if (n <= 4) return '2nd Year';
+  if (n <= 6) return '3rd Year';
+  return '4th Year';
+}
 
 export const CompleteProfilePage: React.FC = () => {
   const { currentUser, actualRole, updateCurrentUserProfile, logout } = useAuth();
@@ -39,15 +55,23 @@ export const CompleteProfilePage: React.FC = () => {
   const availableDepts = dbDepartments || [];
 
   const isStudent = currentUser.role === 'student' || actualRole === 'student';
+  const isCaretaker = currentUser.role === 'caretaker' || actualRole === 'caretaker';
+  const isSecurityGuard = currentUser.role === 'security_guard' || actualRole === 'security_guard';
+  const isAssociateDean = currentUser.role === 'associate_dean' || actualRole === 'associate_dean';
+  const isNonAcademicStaff = isCaretaker || isSecurityGuard || isAssociateDean;
   const isLabAssistant = currentUser.role === 'lab_assistant' || actualRole === 'lab_assistant';
   const isFaculty = currentUser.role === 'faculty' || actualRole === 'faculty';
   const isHod = currentUser.role === 'hod' || actualRole === 'hod';
   const isStaff = isFaculty || isLabAssistant || isHod;
 
-  // 1. Academic Department Selection (Smart resolution from departmentCode, regId, or department name)
+  // 1. Academic Department Selection (Smart resolution from departmentCode, regId, branch, or department name)
   const resolvedDeptCode = useMemo(() => {
+    const normalized = normalizeLegacyProfileFields(currentUser as any);
+    if (normalized.departmentCode && normalized.departmentCode !== 'UNASSIGNED') {
+      return normalized.departmentCode;
+    }
     if (currentUser?.departmentCode && currentUser.departmentCode !== 'UNASSIGNED') {
-      return currentUser.departmentCode;
+      return currentUser.departmentCode.toUpperCase();
     }
     // Check if regId contains department code (e.g., USN-EEE-4491 -> EEE)
     if (currentUser?.regId) {
@@ -69,18 +93,18 @@ export const CompleteProfilePage: React.FC = () => {
 
   const [selectedDeptCode, setSelectedDeptCode] = useState<string>(resolvedDeptCode);
 
-  React.useEffect(() => {
-    if (!selectedDeptCode && resolvedDeptCode) {
-      setSelectedDeptCode(resolvedDeptCode);
-    }
-  }, [resolvedDeptCode, selectedDeptCode]);
+  const normalizedInit = normalizeLegacyProfileFields(currentUser as any);
+  const initSemStr = normalizedInit.semester > 0 ? String(normalizedInit.semester) : '';
+  const initYearStr = currentUser.currentAcademicYear || deriveAcademicYearFromSemester(normalizedInit.semester);
 
   // Student specific placement
-  const [selectedYear, setSelectedYear] = useState<string>(currentUser.currentAcademicYear || '');
-  const [selectedSemester, setSelectedSemester] = useState<string>(
-    currentUser.semester && currentUser.semester > 0 ? String(currentUser.semester) : ''
-  );
-  const [selectedSection, setSelectedSection] = useState<string>(currentUser.section || '');
+  const [selectedYear, setSelectedYear] = useState<string>(initYearStr);
+  const [selectedSemester, setSelectedSemester] = useState<string>(initSemStr);
+  const [selectedSection, setSelectedSection] = useState<string>(toAcademicSectionLabelIfValid(normalizedInit.section) || '');
+  const legacyInvalidSection =
+    normalizedInit.section && !isValidAcademicSection(normalizedInit.section)
+      ? normalizedInit.section
+      : '';
 
   // 2. Faculty / Lab Assistant Multi-Subject Selection
   const initialAssigned = currentUser.assignedSubjectIds && currentUser.assignedSubjectIds.length > 0
@@ -90,20 +114,93 @@ export const CompleteProfilePage: React.FC = () => {
   const [subjectSearch, setSubjectSearch] = useState<string>('');
 
   // 3. Personal & Contact Details
-  const [phone, setPhone] = useState(currentUser.phone || (isHod ? '9876543210' : ''));
+  const [phone, setPhone] = useState(
+    normalizePrefillPhone(normalizedInit.phone || currentUser.phone) || (isHod ? '9876543210' : '')
+  );
   const [dateOfBirth, setDateOfBirth] = useState(currentUser.dateOfBirth || '');
   const [gender, setGender] = useState<UserProfile['gender']>(currentUser.gender || 'prefer_not_to_say');
   const [address, setAddress] = useState(currentUser.address || '');
-  const [emergencyContact, setEmergencyContact] = useState(currentUser.emergencyContact || '');
+  const [emergencyContact, setEmergencyContact] = useState(normalizePrefillPhone(currentUser.emergencyContact));
 
-  // 4. Student Guardian Details
+  // 4. Student Guardian & Hostel Details
   const [guardianName, setGuardianName] = useState(currentUser.guardianName || currentUser.parentName || '');
-  const [guardianContact, setGuardianContact] = useState(currentUser.guardianContact || currentUser.parentPhone || '');
+  const [guardianContact, setGuardianContact] = useState(
+    normalizePrefillPhone(currentUser.guardianContact || currentUser.parentPhone)
+  );
+  const [hostelBlock, setHostelBlock] = useState(currentUser.hostelBlock || '');
+  const [roomNumber, setRoomNumber] = useState(currentUser.roomNumber || '');
   const [admissionYear, setAdmissionYear] = useState<string>(
     currentUser.admissionYear && Number(currentUser.admissionYear) > 2000
       ? String(currentUser.admissionYear)
-      : String(new Date().getFullYear() - (Number(selectedYear.charAt(0)) || 1) + 1)
+      : String(new Date().getFullYear() - (Number(initYearStr.charAt(0)) || 1) + 1)
   );
+
+  // Hydrate all saved fields asynchronously whenever profile updates in AuthContext
+  React.useEffect(() => {
+    if (!currentUser) return;
+    const norm = normalizeLegacyProfileFields(currentUser as any);
+
+    if (!selectedDeptCode && resolvedDeptCode) {
+      setSelectedDeptCode(resolvedDeptCode);
+    }
+    const derivedYear = currentUser.currentAcademicYear || deriveAcademicYearFromSemester(norm.semester);
+    if (!selectedYear && derivedYear) {
+      setSelectedYear(derivedYear);
+    }
+    if (!selectedSemester && norm.semester > 0) {
+      setSelectedSemester(String(norm.semester));
+    }
+    const validNormSection = toAcademicSectionLabelIfValid(norm.section);
+    if (!selectedSection && validNormSection) {
+      setSelectedSection(validNormSection);
+    }
+    if (!phone && (norm.phone || currentUser.phone)) {
+      setPhone(normalizePrefillPhone(norm.phone || currentUser.phone));
+    }
+    if (!dateOfBirth && currentUser.dateOfBirth) {
+      setDateOfBirth(currentUser.dateOfBirth);
+    }
+    if ((!gender || gender === 'prefer_not_to_say') && currentUser.gender && currentUser.gender !== 'prefer_not_to_say') {
+      setGender(currentUser.gender);
+    }
+    if (!address && currentUser.address) {
+      setAddress(currentUser.address);
+    }
+    if (!emergencyContact && currentUser.emergencyContact) {
+      setEmergencyContact(normalizePrefillPhone(currentUser.emergencyContact));
+    }
+    if (!guardianName && (currentUser.guardianName || currentUser.parentName)) {
+      setGuardianName(currentUser.guardianName || currentUser.parentName || '');
+    }
+    if (!guardianContact && (currentUser.guardianContact || currentUser.parentPhone)) {
+      setGuardianContact(normalizePrefillPhone(currentUser.guardianContact || currentUser.parentPhone));
+    }
+    if (!hostelBlock && currentUser.hostelBlock) {
+      setHostelBlock(currentUser.hostelBlock);
+    }
+    if (!roomNumber && currentUser.roomNumber) {
+      setRoomNumber(currentUser.roomNumber);
+    }
+    if (currentUser.admissionYear && Number(currentUser.admissionYear) > 2000) {
+      setAdmissionYear(String(currentUser.admissionYear));
+    }
+  }, [
+    currentUser,
+    resolvedDeptCode,
+    selectedDeptCode,
+    selectedYear,
+    selectedSemester,
+    selectedSection,
+    phone,
+    dateOfBirth,
+    gender,
+    address,
+    emergencyContact,
+    guardianName,
+    guardianContact,
+    hostelBlock,
+    roomNumber
+  ]);
 
   // 5. Faculty / HOD / Lab Assistant Credentials
   const [qualification, setQualification] = useState(
@@ -209,22 +306,8 @@ export const CompleteProfilePage: React.FC = () => {
     }
   };
 
-  // Dynamic sections from database matching selected department and academic year
-  const dbMatchedSections = (dbSections || []).filter(s =>
-    s.status !== 'inactive' &&
-    (!selectedDeptCode || s.departmentCode?.toUpperCase() === selectedDeptCode.toUpperCase()) &&
-    (!selectedYear || s.academicYear === selectedYear)
-  );
-
-  const availableSectionOptions = Array.from(
-    new Set([
-      ...dbMatchedSections.map(s => s.sectionName),
-      'Section A',
-      'Section B',
-      'Section C',
-      'B'
-    ])
-  );
+  // Sections restricted strictly to Section A and Section B across the institution
+  const availableSectionOptions = ACADEMIC_SECTIONS.map(formatAcademicSectionLabel);
 
   const handleYearChange = (yearVal: string) => {
     setSelectedYear(yearVal);
@@ -247,12 +330,12 @@ export const CompleteProfilePage: React.FC = () => {
     const errors: Record<string, string> = {};
 
     // 1. Validate Academic Placement
-    if (!selectedDeptCode) {
+    if (!isNonAcademicStaff && !selectedDeptCode) {
       errors.department = 'Academic Department is required. Please choose your department.';
     }
 
     const chosenDept = availableDepts.find(d => d.code.toUpperCase() === selectedDeptCode.toUpperCase());
-    if (selectedDeptCode && !chosenDept) {
+    if (!isNonAcademicStaff && selectedDeptCode && !chosenDept) {
       errors.department = 'Please select a valid department from the authorized institutional list.';
     }
 
@@ -263,8 +346,8 @@ export const CompleteProfilePage: React.FC = () => {
       if (!selectedSemester || Number(selectedSemester) <= 0) {
         errors.semester = 'Enrolled Semester is required.';
       }
-      if (!selectedSection) {
-        errors.section = 'Assigned Section is required (e.g. Section A, Section B).';
+      if (!toAcademicSectionLabelIfValid(selectedSection)) {
+        errors.section = 'Assigned Section must be Section A or Section B.';
       }
       if (!admissionYear || Number(admissionYear) < 2018 || Number(admissionYear) > 2030) {
         errors.admissionYear = 'Valid 4-digit admission year between 2018 and 2030 is required.';
@@ -339,7 +422,12 @@ export const CompleteProfilePage: React.FC = () => {
     setIsSubmitting(true);
 
     try {
-      if (!chosenDept) {
+      const chosenDeptFallback = selectedDeptCode
+        ? { code: selectedDeptCode.toUpperCase(), name: selectedDeptCode.toUpperCase() }
+        : null;
+      const effectiveChosenDept = chosenDept || (!isNonAcademicStaff ? chosenDeptFallback : null);
+
+      if (!isNonAcademicStaff && !effectiveChosenDept) {
         throw new Error('Selected academic department is not recognized in the database.');
       }
 
@@ -349,8 +437,20 @@ export const CompleteProfilePage: React.FC = () => {
       const assignedCodes = selectedSubjectObjs.map(s => s.code);
 
       const updates: Partial<UserProfile> = {
-        department: chosenDept.name,
-        departmentCode: chosenDept.code,
+        department: isSecurityGuard
+          ? (chosenDept?.name || 'Campus Security')
+          : isCaretaker
+          ? (chosenDept?.name || 'Hostel Affairs')
+          : isAssociateDean
+          ? (chosenDept?.name || 'Student Welfare')
+          : effectiveChosenDept!.name,
+        departmentCode: isSecurityGuard
+          ? (chosenDept?.code || 'SECURITY')
+          : isCaretaker
+          ? (chosenDept?.code || 'HOSTEL')
+          : isAssociateDean
+          ? (chosenDept?.code || 'WELFARE')
+          : effectiveChosenDept!.code,
         phone: phoneResult.normalized || effectivePhone,
         dateOfBirth: dateOfBirth || undefined,
         gender: gender || 'prefer_not_to_say',
@@ -358,24 +458,36 @@ export const CompleteProfilePage: React.FC = () => {
         emergencyContact: emergencyContact.trim()
           ? (validatePhoneNumber(emergencyContact, 'Emergency', false).normalized || emergencyContact.trim())
           : '',
-        isProfileComplete: true
+        isProfileComplete: true,
+        profileCompleted: true
       };
 
-      if (isStudent) {
+      if (isSecurityGuard) {
+        updates.designation = 'Main Gate Security Guard';
+        updates.hasCompletedSubjectOnboarding = true;
+      } else if (isCaretaker) {
+        updates.designation = 'Hostel Caretaker';
+        updates.hasCompletedSubjectOnboarding = true;
+      } else if (isAssociateDean) {
+        updates.designation = 'Associate Dean (Student Welfare)';
+        updates.hasCompletedSubjectOnboarding = true;
+      } else if (isStudent) {
         const semNum = Number(selectedSemester);
         const normGuardianPhone = validatePhoneNumber(guardianContact, 'Guardian Phone', true).normalized || guardianContact.trim();
         updates.semester = semNum;
-        updates.section = selectedSection;
+        updates.section = toAcademicSectionLabelIfValid(selectedSection) || formatAcademicSectionLabel(ACADEMIC_SECTIONS[0]);
         updates.currentAcademicYear = selectedYear;
         updates.admissionYear = admissionYear ? Number(admissionYear) : new Date().getFullYear();
         updates.parentName = guardianName.trim();
         updates.guardianName = guardianName.trim();
         updates.parentPhone = normGuardianPhone;
         updates.guardianContact = normGuardianPhone;
-        updates.designation = `B.Tech ${chosenDept.code} - Semester ${semNum}`;
+        if (hostelBlock.trim()) updates.hostelBlock = hostelBlock.trim().toUpperCase();
+        if (roomNumber.trim()) updates.roomNumber = roomNumber.trim();
+        updates.designation = `B.Tech ${effectiveChosenDept!.code} - Semester ${semNum}`;
       } else {
         updates.qualification = qualification.trim() || (isHod ? 'Ph.D. in Engineering' : '');
-        updates.specialization = specialization.trim() || (isHod ? `${chosenDept.name} Administration & Research` : '');
+        updates.specialization = specialization.trim() || (isHod ? `${effectiveChosenDept!.name} Administration & Research` : '');
         updates.experience = experience.trim() || (isHod ? '10+ Years' : '');
         updates.officeRoomNumber = officeRoomNumber.trim() || (isHod ? 'HOD Cabin, Academic Block' : '');
         updates.officialContact = officialContact.trim()
@@ -393,21 +505,21 @@ export const CompleteProfilePage: React.FC = () => {
           subjectId: sub.id,
           subjectCode: sub.code,
           subjectName: sub.name,
-          departmentCode: chosenDept.code,
+          departmentCode: effectiveChosenDept!.code,
           semester: sub.semester || 3,
           academicYear: sub.academicYear || (sub.semester ? `${Math.ceil(sub.semester / 2)}${Math.ceil(sub.semester / 2) === 1 ? 'st' : Math.ceil(sub.semester / 2) === 2 ? 'nd' : Math.ceil(sub.semester / 2) === 3 ? 'rd' : 'th'} Year` : '2nd Year'),
-          section: 'Section A',
+          section: formatAcademicSectionLabel(ACADEMIC_SECTIONS[0]),
           isApproved: true,
           assignedAt: new Date().toISOString()
         }));
         updates.hasCompletedSubjectOnboarding = true;
 
         if (currentUser.role === 'hod') {
-          updates.designation = `Professor & HOD (${chosenDept.code})`;
+          updates.designation = `Professor & HOD (${effectiveChosenDept!.code})`;
         } else if (currentUser.role === 'lab_assistant' || actualRole === 'lab_assistant') {
-          updates.designation = `Technical Lab Assistant (${chosenDept.code})`;
+          updates.designation = `Technical Lab Assistant (${effectiveChosenDept!.code})`;
         } else {
-          updates.designation = `Assistant Professor (${chosenDept.code})`;
+          updates.designation = `Assistant Professor (${effectiveChosenDept!.code})`;
         }
 
         // Simultaneously associate faculty name with selected subjects if empty
@@ -434,6 +546,12 @@ export const CompleteProfilePage: React.FC = () => {
 
   const roleTitle = currentUser.role === 'student'
     ? 'Student'
+    : currentUser.role === 'security_guard'
+    ? 'Main Gate Security Guard'
+    : currentUser.role === 'caretaker'
+    ? 'Hostel Caretaker'
+    : currentUser.role === 'associate_dean'
+    ? 'Associate Dean (Student Welfare)'
     : currentUser.role === 'hod'
     ? 'Head of Department'
     : currentUser.role === 'lab_assistant'
@@ -564,7 +682,8 @@ export const CompleteProfilePage: React.FC = () => {
               </div>
             </div>
 
-            {/* Section 2: Department Selection */}
+            {/* Section 2: Department Selection (skipped for Caretaker, Security Guard & Associate Dean) */}
+            {!isNonAcademicStaff && (
             <div className="p-4 rounded-lg bg-indigo-50/40 border border-indigo-100 space-y-4">
               <div className="flex items-center justify-between border-b border-indigo-100 pb-2">
                 <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-950 uppercase tracking-wider">
@@ -596,6 +715,9 @@ export const CompleteProfilePage: React.FC = () => {
                   }`}
                 >
                   <option value="">-- Choose Department (e.g. EEE, CSE, ECE) --</option>
+                  {selectedDeptCode && !availableDepts.some(d => d.code.toUpperCase() === selectedDeptCode.toUpperCase()) && (
+                    <option value={selectedDeptCode}>{selectedDeptCode}</option>
+                  )}
                   {availableDepts.map(dept => (
                     <option key={dept.code} value={dept.code}>
                       {dept.code} — {dept.name}
@@ -684,10 +806,15 @@ export const CompleteProfilePage: React.FC = () => {
                       <option value="">-- Select Section --</option>
                       {availableSectionOptions.map(secName => (
                         <option key={secName} value={secName}>
-                          {secName.startsWith('Section') ? secName : `Section ${secName}`}
+                          {secName}
                         </option>
                       ))}
                     </select>
+                    {legacyInvalidSection && !selectedSection && !fieldErrors.section && (
+                      <p className="text-[11px] text-amber-700 mt-1 font-medium">
+                        Previously saved section (&ldquo;{legacyInvalidSection}&rdquo;) is no longer supported. Please select Section A or Section B.
+                      </p>
+                    )}
                     {fieldErrors.section && (
                       <p className="text-[11px] text-red-600 mt-1 font-medium">{fieldErrors.section}</p>
                     )}
@@ -695,6 +822,7 @@ export const CompleteProfilePage: React.FC = () => {
                 </div>
               )}
             </div>
+            )}
 
             {/* Section 2.5: HOD Information or Faculty Subject Responsibility Selection */}
             {isHod && (
@@ -1039,6 +1167,35 @@ export const CompleteProfilePage: React.FC = () => {
                         <option value="other">Other</option>
                         <option value="prefer_not_to_say">Prefer not to say</option>
                       </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                        Hostel Block <span className="text-slate-400 font-normal">(optional)</span>
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="e.g. H1, H2, H3"
+                        maxLength={24}
+                        value={hostelBlock}
+                        onChange={e => setHostelBlock(e.target.value)}
+                        className="w-full p-2.5 rounded-md border border-[#CBD5E1] bg-white focus:outline-none focus:ring-2 focus:ring-[#4F46E5] text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                        Room Number <span className="text-slate-400 font-normal">(optional)</span>
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="e.g. 204-A"
+                        maxLength={24}
+                        value={roomNumber}
+                        onChange={e => setRoomNumber(e.target.value)}
+                        className="w-full p-2.5 rounded-md border border-[#CBD5E1] bg-white focus:outline-none focus:ring-2 focus:ring-[#4F46E5] text-slate-900"
+                      />
                     </div>
                   </div>
                 </>

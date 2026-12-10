@@ -1,58 +1,180 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AcademicDataProvider } from './context/AcademicDataContext';
-import { Header } from './components/layout/Header';
+import { GlobalNavigateOptions, Header } from './components/layout/Header';
 import { Sidebar, NavTab } from './components/layout/Sidebar';
 import { RoleSwitcherBanner } from './components/common/RoleSwitcherBanner';
 import { FirebaseRulesBanner } from './components/common/FirebaseRulesBanner';
 import { LoginPage } from './components/auth/LoginPage';
 import { VerifyingScreen } from './components/auth/VerifyingScreen';
-import { CompleteProfilePage } from './components/auth/CompleteProfilePage';
-import { UserRole } from './types';
-import { ShieldAlert } from 'lucide-react';
-
-// Dashboards
-import { AdminDashboard } from './components/dashboard/AdminDashboard';
-import { HodDashboard } from './components/dashboard/HodDashboard';
-import { FacultyDashboard } from './components/dashboard/FacultyDashboard';
-import { LabAssistantDashboard } from './components/dashboard/LabAssistantDashboard';
-import { StudentDashboard } from './components/dashboard/StudentDashboard';
-
-// Modules
-import { AttendanceModule } from './components/modules/AttendanceModule';
-import { MarksModule } from './components/modules/MarksModule';
-import { SyllabusModule } from './components/modules/SyllabusModule';
-import { WorkloadModule } from './components/modules/WorkloadModule';
-import { DepartmentsModule } from './components/modules/DepartmentsModule';
-import { UsersModule } from './components/modules/UsersModule';
-import { QueriesModule } from './components/modules/QueriesModule';
-import { InnovationHubModule } from './components/modules/InnovationHubModule';
-import { ReportsModule } from './components/modules/ReportsModule';
-import { AnnouncementsModule } from './components/modules/AnnouncementsModule';
-import { LabOperationsModule } from './components/modules/LabOperationsModule';
-import { MasterNotesModule } from './components/modules/MasterNotesModule';
-import { ProfileModule } from './components/modules/ProfileModule';
-import { FloatingStudyCompanion } from './components/companion/FloatingStudyCompanion';
-import { ClassroomsModule } from './components/modules/ClassroomsModule';
-import { MentorInsightModule } from './components/modules/MentorInsightModule';
-import { AllocatedCoursesModule } from './components/modules/AllocatedCoursesModule';
 import { UrgentNoticeModal } from './components/common/UrgentNoticeModal';
+import { UserRole } from './types';
+import { getDefaultLandingTabForRole } from './lib/roleResolution';
+import { ROLE_ALLOWED_TABS, SearchSeedProps } from './lib/globalSearch';
+import { Loader2, ShieldAlert } from 'lucide-react';
+
+// Lazy-loaded onboarding & dashboards
+const CompleteProfilePage = lazy(() =>
+  import('./components/auth/CompleteProfilePage').then((m) => ({ default: m.CompleteProfilePage }))
+);
+const AdminDashboard = lazy(() =>
+  import('./components/dashboard/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
+const HodDashboard = lazy(() =>
+  import('./components/dashboard/HodDashboard').then((m) => ({ default: m.HodDashboard }))
+);
+const FacultyDashboard = lazy(() =>
+  import('./components/dashboard/FacultyDashboard').then((m) => ({ default: m.FacultyDashboard }))
+);
+const LabAssistantDashboard = lazy(() =>
+  import('./components/dashboard/LabAssistantDashboard').then((m) => ({ default: m.LabAssistantDashboard }))
+);
+const StudentDashboard = lazy(() =>
+  import('./components/dashboard/StudentDashboard').then((m) => ({ default: m.StudentDashboard }))
+);
+const CaretakerDashboard = lazy(() =>
+  import('./components/dashboard/CaretakerDashboard').then((m) => ({ default: m.CaretakerDashboard }))
+);
+
+// Lazy-loaded feature modules & floating AI companion
+const AttendanceModule = lazy(() =>
+  import('./components/modules/AttendanceModule').then((m) => ({ default: m.AttendanceModule }))
+);
+const MarksModule = lazy(() =>
+  import('./components/modules/MarksModule').then((m) => ({ default: m.MarksModule }))
+);
+const SyllabusModule = lazy(() =>
+  import('./components/modules/SyllabusModule').then((m) => ({ default: m.SyllabusModule }))
+);
+const WorkloadModule = lazy(() =>
+  import('./components/modules/WorkloadModule').then((m) => ({ default: m.WorkloadModule }))
+);
+const DepartmentsModule = lazy(() =>
+  import('./components/modules/DepartmentsModule').then((m) => ({ default: m.DepartmentsModule }))
+);
+const UsersModule = lazy(() =>
+  import('./components/modules/UsersModule').then((m) => ({ default: m.UsersModule }))
+);
+const QueriesModule = lazy(() =>
+  import('./components/modules/QueriesModule').then((m) => ({ default: m.QueriesModule }))
+);
+const InnovationHubModule = lazy(() =>
+  import('./components/modules/InnovationHubModule').then((m) => ({ default: m.InnovationHubModule }))
+);
+const ReportsModule = lazy(() =>
+  import('./components/modules/ReportsModule').then((m) => ({ default: m.ReportsModule }))
+);
+const AnnouncementsModule = lazy(() =>
+  import('./components/modules/AnnouncementsModule').then((m) => ({ default: m.AnnouncementsModule }))
+);
+const LabOperationsModule = lazy(() =>
+  import('./components/modules/LabOperationsModule').then((m) => ({ default: m.LabOperationsModule }))
+);
+const MasterNotesModule = lazy(() =>
+  import('./components/modules/MasterNotesModule').then((m) => ({ default: m.MasterNotesModule }))
+);
+const ProfileModule = lazy(() =>
+  import('./components/modules/ProfileModule').then((m) => ({ default: m.ProfileModule }))
+);
+const FloatingStudyCompanion = lazy(() =>
+  import('./components/companion/FloatingStudyCompanion').then((m) => ({ default: m.FloatingStudyCompanion }))
+);
+const ClassroomsModule = lazy(() =>
+  import('./components/modules/ClassroomsModule').then((m) => ({ default: m.ClassroomsModule }))
+);
+const MentorInsightModule = lazy(() =>
+  import('./components/modules/MentorInsightModule').then((m) => ({ default: m.MentorInsightModule }))
+);
+const AllocatedCoursesModule = lazy(() =>
+  import('./components/modules/AllocatedCoursesModule').then((m) => ({ default: m.AllocatedCoursesModule }))
+);
+const OutingModule = lazy(() =>
+  import('./components/modules/OutingModule').then((m) => ({ default: m.OutingModule }))
+);
+const CaretakerOutingPanel = lazy(() =>
+  import('./components/modules/CaretakerOutingPanel').then((m) => ({ default: m.CaretakerOutingPanel }))
+);
+const GateScannerPanel = lazy(() =>
+  import('./components/modules/GateScannerPanel').then((m) => ({ default: m.GateScannerPanel }))
+);
+const ComplaintsModule = lazy(() =>
+  import('./components/modules/ComplaintsModule').then((m) => ({ default: m.ComplaintsModule }))
+);
+const ComplaintResolutionPanel = lazy(() =>
+  import('./components/modules/ComplaintResolutionPanel').then((m) => ({ default: m.ComplaintResolutionPanel }))
+);
+const LeaveModule = lazy(() =>
+  import('./components/modules/LeaveModule').then((m) => ({ default: m.LeaveModule }))
+);
+const LeaveApprovalPanel = lazy(() =>
+  import('./components/modules/LeaveApprovalPanel').then((m) => ({ default: m.LeaveApprovalPanel }))
+);
+const WelfareProposalModule = lazy(() =>
+  import('./components/modules/WelfareProposalModule').then((m) => ({ default: m.WelfareProposalModule }))
+);
+const WelfareApprovalPanel = lazy(() =>
+  import('./components/modules/WelfareApprovalPanel').then((m) => ({ default: m.WelfareApprovalPanel }))
+);
+
+const ModuleLoadingFallback: React.FC<{ fullScreen?: boolean }> = ({ fullScreen = false }) => (
+  <div
+    className={
+      fullScreen
+        ? 'min-h-screen bg-[#F4F8F5] flex items-center justify-center p-6'
+        : 'bg-white/80 border border-slate-200/80 rounded-2xl p-10 flex items-center justify-center gap-3 text-slate-600 shadow-xs'
+    }
+  >
+    <Loader2 className="w-5 h-5 animate-spin text-emerald-700" />
+    <span className="text-sm font-semibold">Loading module...</span>
+  </div>
+);
+
+const AccessRestrictedNotice: React.FC<{ message: string }> = ({ message }) => (
+  <div className="bg-white p-8 rounded-2xl border border-red-200 text-center space-y-3 m-6 shadow-xs">
+    <div className="w-12 h-12 rounded-full bg-red-50 text-red-600 flex items-center justify-center mx-auto">
+      <ShieldAlert className="w-6 h-6" />
+    </div>
+    <h2 className="text-base font-bold text-slate-900">Access Restricted</h2>
+    <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">{message}</p>
+  </div>
+);
 
 const AppContent: React.FC = () => {
-  const { authState, currentRole, actualRole, currentUser } = useAuth();
+  const { authState, effectiveRole, actualRole, currentUser, firebaseUser } = useAuth();
   const [currentTab, setCurrentTab] = useState<NavTab>('dashboard');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [syllabusSubjectId, setSyllabusSubjectId] = useState<string | undefined>(undefined);
   const [allocatedCourseSubjectId, setAllocatedCourseSubjectId] = useState<string | undefined>(undefined);
+  const [moduleSearchSeed, setModuleSearchSeed] = useState<{
+    tab: NavTab;
+    query: string;
+    key: number;
+  } | null>(null);
 
-  const handleNavigate = (tab: NavTab, options?: { subjectId?: string }) => {
+  const handleNavigate = (tab: NavTab, options?: GlobalNavigateOptions) => {
     if (tab === 'syllabus') {
       setSyllabusSubjectId(options?.subjectId);
     } else if (tab === 'allocated_courses') {
       setAllocatedCourseSubjectId(options?.subjectId);
     }
+
+    if (options?.searchQuery && options.searchQuery.trim()) {
+      setModuleSearchSeed({
+        tab,
+        query: options.searchQuery.trim(),
+        key: Date.now()
+      });
+    } else if (moduleSearchSeed && moduleSearchSeed.tab !== tab) {
+      setModuleSearchSeed(null);
+    }
+
     setCurrentTab(tab);
   };
+
+  const seedProps = (tab: NavTab): SearchSeedProps =>
+    moduleSearchSeed && moduleSearchSeed.tab === tab
+      ? { initialSearchQuery: moduleSearchSeed.query, searchSeedKey: moduleSearchSeed.key }
+      : {};
 
   // 1. Direct URL Protection & Synchronization
   useEffect(() => {
@@ -68,7 +190,13 @@ const AppContent: React.FC = () => {
         '/student': 'student',
         '/faculty': 'faculty',
         '/hod': 'hod',
-        '/lab': 'lab_assistant'
+        '/lab': 'lab_assistant',
+        '/caretaker': 'caretaker',
+        '/security': 'security_guard',
+        '/security_guard': 'security_guard',
+        '/associate_dean': 'associate_dean',
+        '/welfare': 'associate_dean',
+        '/dean': 'associate_dean'
       };
 
       for (const [prefix, role] of Object.entries(rolePrefixes)) {
@@ -91,25 +219,28 @@ const AppContent: React.FC = () => {
     return () => window.removeEventListener('popstate', handleUrlProtection);
   }, [authState, actualRole]);
 
+  // Reset active tab cleanly when authenticated user identity changes (prevent stale tab leakage)
+  useEffect(() => {
+    setModuleSearchSeed(null);
+    setCurrentTab(getDefaultLandingTabForRole(effectiveRole));
+  }, [firebaseUser?.uid, actualRole]);
+
   // Tab permissions validation when role changes (e.g. Admin visiting Student view)
   useEffect(() => {
-    const roleAllowedTabs: Record<UserRole, NavTab[]> = {
-      admin: ['dashboard', 'classrooms', 'notes', 'syllabus', 'workload', 'departments', 'users', 'queries', 'innovation', 'mentor_insight', 'reports', 'announcements', 'lab_ops', 'profile'],
-      hod: ['dashboard', 'classrooms', 'notes', 'syllabus', 'workload', 'departments', 'users', 'queries', 'innovation', 'mentor_insight', 'reports', 'announcements', 'lab_ops', 'profile'],
-      faculty: ['dashboard', 'allocated_courses', 'classrooms', 'attendance', 'marks', 'notes', 'syllabus', 'workload', 'queries', 'innovation', 'mentor_insight', 'announcements', 'lab_ops', 'profile'],
-      lab_assistant: ['dashboard', 'allocated_courses', 'classrooms', 'attendance', 'notes', 'syllabus', 'lab_ops', 'queries', 'innovation', 'mentor_insight', 'announcements', 'profile'],
-      student: ['dashboard', 'classrooms', 'attendance', 'marks', 'notes', 'syllabus', 'queries', 'innovation', 'mentor_insight', 'announcements', 'profile']
-    };
+    if (!effectiveRole) {
+      setCurrentTab('dashboard');
+      return;
+    }
 
-    const allowed = roleAllowedTabs[currentRole] || [];
+    const allowed = ROLE_ALLOWED_TABS[effectiveRole] || [];
     if (!allowed.includes(currentTab)) {
-      if ((currentRole === 'admin' || currentRole === 'hod') && (currentTab === 'attendance' || currentTab === 'marks')) {
+      if ((effectiveRole === 'admin' || effectiveRole === 'hod') && (currentTab === 'attendance' || currentTab === 'marks')) {
         setCurrentTab('reports');
       } else {
-        setCurrentTab('dashboard');
+        setCurrentTab(getDefaultLandingTabForRole(effectiveRole));
       }
     }
-  }, [currentRole, currentTab]);
+  }, [effectiveRole, currentTab]);
 
   // 2. Authentication Gates (Zero dashboard flash)
   if (authState === 'INITIAL_LOADING') {
@@ -130,7 +261,7 @@ const AppContent: React.FC = () => {
     );
   }
 
-  if (authState === 'UNAUTHENTICATED' || authState === 'ACCESS_DENIED') {
+  if (authState === 'UNAUTHENTICATED' || authState === 'ACCESS_DENIED' || !effectiveRole) {
     return <LoginPage />;
   }
 
@@ -143,16 +274,30 @@ const AppContent: React.FC = () => {
     currentUser?.role === 'lab_assistant';
 
   const needsSubjectOnboarding = Boolean(isFacultyOrLab && !currentUser?.hasCompletedSubjectOnboarding);
+  const isProfileExplicitlyComplete = Boolean(
+    currentUser?.profileCompleted === true || currentUser?.isProfileComplete === true
+  );
 
-  if (currentUser && actualRole !== 'admin' && (currentUser.isProfileComplete === false || needsSubjectOnboarding)) {
-    return <CompleteProfilePage />;
+  if (currentUser && actualRole !== 'admin' && ((!isProfileExplicitlyComplete && currentUser.isProfileComplete === false) || needsSubjectOnboarding)) {
+    return (
+      <Suspense fallback={<ModuleLoadingFallback fullScreen />}>
+        <CompleteProfilePage />
+      </Suspense>
+    );
   }
 
-  // 3. Authorized View: Render role-specific dashboard when tab is 'dashboard'
+  // 3. Authorized View: Render role-specific dashboard when tab is 'dashboard' (fail-closed)
   const renderDashboard = () => {
-    switch (currentRole) {
+    switch (effectiveRole) {
       case 'admin':
+        if (actualRole !== 'admin') {
+          return (
+            <AccessRestrictedNotice message="Administrator dashboard access is restricted to verified institutional administrators only." />
+          );
+        }
         return <AdminDashboard onNavigate={setCurrentTab} />;
+      case 'associate_dean':
+        return <WelfareApprovalPanel />;
       case 'hod':
         return <HodDashboard onNavigate={setCurrentTab} />;
       case 'faculty':
@@ -171,8 +316,14 @@ const AppContent: React.FC = () => {
             onOpenAiAssistant={() => window.dispatchEvent(new Event('open-study-companion'))}
           />
         );
+      case 'caretaker':
+        return <CaretakerDashboard onNavigate={setCurrentTab} />;
+      case 'security_guard':
+        return <GateScannerPanel {...seedProps('gate-scanner')} />;
       default:
-        return <AdminDashboard onNavigate={setCurrentTab} />;
+        return (
+          <AccessRestrictedNotice message="Unable to resolve an authorized dashboard for this account role." />
+        );
     }
   };
 
@@ -198,16 +349,17 @@ const AppContent: React.FC = () => {
           />
         );
       case 'attendance':
-        return <AttendanceModule />;
+        return <AttendanceModule {...seedProps('attendance')} />;
       case 'marks':
         return <MarksModule />;
       case 'notes':
-        return <MasterNotesModule />;
+        return <MasterNotesModule {...seedProps('notes')} />;
       case 'syllabus':
         return (
           <SyllabusModule
             initialSubjectId={syllabusSubjectId}
             key={syllabusSubjectId || 'default-syllabus'}
+            {...seedProps('syllabus')}
           />
         );
       case 'workload':
@@ -222,32 +374,67 @@ const AppContent: React.FC = () => {
           />
         );
       case 'users':
-        return <UsersModule />;
+        return <UsersModule {...seedProps('users')} />;
       case 'queries':
-        return <QueriesModule />;
+        return <QueriesModule {...seedProps('queries')} />;
       case 'innovation':
         return <InnovationHubModule />;
       case 'reports':
-        if (currentRole !== 'admin' && currentRole !== 'hod') {
+        if (effectiveRole !== 'admin' && effectiveRole !== 'hod') {
           return (
-            <div className="bg-white p-8 rounded-2xl border border-red-200 text-center space-y-3 m-6 shadow-xs">
-              <div className="w-12 h-12 rounded-full bg-red-50 text-red-600 flex items-center justify-center mx-auto">
-                <ShieldAlert className="w-6 h-6" />
-              </div>
-              <h2 className="text-base font-bold text-slate-900">Access Restricted</h2>
-              <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
-                Institutional Reports & Analytics are reserved for authorized Department Heads and Institutional Administrators only.
-              </p>
-            </div>
+            <AccessRestrictedNotice message="Institutional Reports & Analytics are reserved for authorized Department Heads and Institutional Administrators only." />
           );
         }
         return <ReportsModule />;
       case 'announcements':
-        return <AnnouncementsModule />;
+        return <AnnouncementsModule {...seedProps('announcements')} />;
       case 'lab_ops':
         return <LabOperationsModule />;
       case 'mentor_insight':
         return <MentorInsightModule />;
+      case 'outing':
+        return <OutingModule {...seedProps('outing')} />;
+      case 'outing-approvals':
+        if (effectiveRole !== 'caretaker' && actualRole !== 'admin') {
+          return (
+            <AccessRestrictedNotice message="Hostel Outing Approvals & Online Signature Issuance are reserved for authorized Hostel Caretakers only." />
+          );
+        }
+        return <CaretakerOutingPanel {...seedProps('outing-approvals')} />;
+      case 'gate-scanner':
+        if (effectiveRole !== 'security_guard' && actualRole !== 'admin') {
+          return (
+            <AccessRestrictedNotice message="Main Gate QR Scanner & Entry/Exit Logs are reserved for authorized Security Guards and Administrators." />
+          );
+        }
+        return <GateScannerPanel {...seedProps('gate-scanner')} />;
+      case 'complaints':
+        return <ComplaintsModule {...seedProps('complaints')} />;
+      case 'complaint-desk':
+        if (effectiveRole !== 'admin' && effectiveRole !== 'hod') {
+          return (
+            <AccessRestrictedNotice message="The Campus Complaint Resolution Desk is reserved for authorized Department Heads and Institutional Administrators only." />
+          );
+        }
+        return <ComplaintResolutionPanel {...seedProps('complaint-desk')} />;
+      case 'medical-od-leave':
+        return <LeaveModule {...seedProps('medical-od-leave')} />;
+      case 'leave-approvals':
+        if (effectiveRole !== 'faculty' && effectiveRole !== 'hod' && effectiveRole !== 'admin') {
+          return (
+            <AccessRestrictedNotice message="Medical & OD Leave Approvals are reserved for Faculty, Department Heads, and Institutional Administrators." />
+          );
+        }
+        return <LeaveApprovalPanel {...seedProps('leave-approvals')} />;
+      case 'student-welfare':
+        return <WelfareProposalModule {...seedProps('student-welfare')} />;
+      case 'welfare-approvals':
+        if (effectiveRole !== 'associate_dean' && effectiveRole !== 'hod' && actualRole !== 'admin') {
+          return (
+            <AccessRestrictedNotice message="Student Welfare event approvals, budget sanctions, and campus venue scheduling are reserved for the Associate Dean (Student Welfare), HODs, and Administrators." />
+          );
+        }
+        return <WelfareApprovalPanel {...seedProps('welfare-approvals')} />;
       case 'profile':
         return <ProfileModule />;
       default:
@@ -273,8 +460,13 @@ const AppContent: React.FC = () => {
         {/* Institutional Header */}
         <Header
           currentTab={currentTab}
-          onSelectTab={(tab) => handleNavigate(tab)}
-          onOpenAiAssistant={() => window.dispatchEvent(new Event('open-study-companion'))}
+          onSelectTab={(tab, options) => handleNavigate(tab, options)}
+          onOpenAiAssistant={
+            effectiveRole &&
+            ['student', 'faculty', 'hod', 'lab_assistant', 'admin'].includes(effectiveRole)
+              ? () => window.dispatchEvent(new Event('open-study-companion'))
+              : undefined
+          }
           onNavigateToProfile={() => setCurrentTab('profile')}
           onOpenMobileMenu={() => setIsMobileMenuOpen(true)}
         />
@@ -282,12 +474,19 @@ const AppContent: React.FC = () => {
         {/* Dynamic Page Content */}
         <main className="flex-1 p-4 sm:p-6 lg:p-7 max-w-7xl w-full mx-auto">
           <FirebaseRulesBanner />
-          {renderContent()}
+          <Suspense fallback={<ModuleLoadingFallback />}>
+            {renderContent()}
+          </Suspense>
         </main>
       </div>
 
-      {/* Floating AI Study Companion (Bottom-Right) */}
-      <FloatingStudyCompanion />
+      {/* Floating AI Study Companion (Academic & Oversight Roles Only) */}
+      {effectiveRole &&
+        ['student', 'faculty', 'hod', 'lab_assistant', 'admin'].includes(effectiveRole) && (
+          <Suspense fallback={null}>
+            <FloatingStudyCompanion />
+          </Suspense>
+        )}
 
       {/* Urgent Circular Pop-up Modal for other users */}
       <UrgentNoticeModal onNavigateToAnnouncements={() => setCurrentTab('announcements')} />

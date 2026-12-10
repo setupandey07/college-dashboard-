@@ -1,4 +1,7 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useDeferredValue, useEffect } from 'react';
+import { matchesSearchTokens, SearchSeedProps } from '../../lib/globalSearch';
+import { ModuleSearchInput } from '../common/ModuleSearchInput';
+import { SearchEmptyState } from '../common/SearchEmptyState';
 import {
   BookOpen,
   Archive,
@@ -39,7 +42,10 @@ const MATERIAL_TYPES: MaterialType[] = [
   'Assignment'
 ];
 
-export const MasterNotesModule: React.FC = () => {
+export const MasterNotesModule: React.FC<SearchSeedProps> = ({
+  initialSearchQuery,
+  searchSeedKey
+}) => {
   const { currentUser, currentRole } = useAuth();
   const {
     notes,
@@ -64,7 +70,15 @@ export const MasterNotesModule: React.FC = () => {
   const [selectedSemester, setSelectedSemester] = useState<string>('all');
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>('all');
   const [selectedMaterialType, setSelectedMaterialType] = useState<string>('all');
-  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState<string>(initialSearchQuery || '');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+
+  useEffect(() => {
+    if (initialSearchQuery && searchSeedKey) {
+      setSearchQuery(initialSearchQuery);
+      setActiveTab('materials');
+    }
+  }, [initialSearchQuery, searchSeedKey]);
 
   // Modals
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
@@ -208,21 +222,19 @@ export const MasterNotesModule: React.FC = () => {
       if (selectedMaterialType !== 'all' && n.materialType !== selectedMaterialType) {
         return false;
       }
-      // Text Search
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        const matchTitle = n.title?.toLowerCase().includes(q);
-        const matchDesc = n.description?.toLowerCase().includes(q);
-        const matchTopic = n.unitOrTopic?.toLowerCase().includes(q);
-        const matchSub = n.subjectName?.toLowerCase().includes(q) || n.subjectCode?.toLowerCase().includes(q);
-        const matchAuthor = n.uploadedByName?.toLowerCase().includes(q);
-        if (!matchTitle && !matchDesc && !matchTopic && !matchSub && !matchAuthor) {
-          return false;
-        }
-      }
-      return true;
+      // Text Search (multi-word token match)
+      return matchesSearchTokens(deferredSearchQuery, [
+        n.title,
+        n.description,
+        n.unitOrTopic,
+        n.subjectName,
+        n.subjectCode,
+        n.uploadedByName,
+        n.departmentCode,
+        n.materialType
+      ]);
     });
-  }, [notes, selectedDeptCode, selectedBatchId, selectedYear, selectedSemester, selectedSubjectId, selectedMaterialType, searchQuery, batches]);
+  }, [notes, selectedDeptCode, selectedBatchId, selectedYear, selectedSemester, selectedSubjectId, selectedMaterialType, deferredSearchQuery, batches]);
 
   // Upload/Edit Form State
   const [formTitle, setFormTitle] = useState('');
@@ -325,9 +337,9 @@ export const MasterNotesModule: React.FC = () => {
   };
 
   const handleDeleteNote = async (noteId: string) => {
+    setDeleteConfirmNoteId(null);
     try {
       await deleteNote(noteId);
-      setDeleteConfirmNoteId(null);
       showNotification('success', 'Material removed from repository.');
     } catch (err: any) {
       showNotification('error', err?.message || 'Failed to delete material.');
@@ -633,16 +645,12 @@ export const MasterNotesModule: React.FC = () => {
 
             {/* Keyword Search */}
             <div className="pt-2 flex items-center gap-2">
-              <div className="relative flex-1">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  placeholder="Search materials by title, unit name, topic, or faculty uploader..."
-                  value={searchQuery}
-                  onChange={e => setSearchQuery(e.target.value)}
-                  className="w-full pl-9 pr-4 py-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-medium text-slate-900 focus:bg-white focus:ring-1 focus:ring-[#4F46E5]"
-                />
-              </div>
+              <ModuleSearchInput
+                value={searchQuery}
+                onChange={setSearchQuery}
+                placeholder="Search materials by title, unit name, topic, or faculty uploader..."
+                className="flex-1"
+              />
               <div className="text-[11px] font-semibold text-slate-500 whitespace-nowrap">
                 Showing {filteredNotes.length} material{filteredNotes.length === 1 ? '' : 's'}
               </div>
@@ -651,6 +659,13 @@ export const MasterNotesModule: React.FC = () => {
 
           {/* Notes Content Grid / Table */}
           {filteredNotes.length === 0 ? (
+            searchQuery.trim() ? (
+              <SearchEmptyState
+                query={searchQuery}
+                onClear={() => setSearchQuery('')}
+                contextLabel="materials"
+              />
+            ) : (
             <div className="bg-white rounded-lg border border-[#E2E8F0] p-12 text-center text-slate-500">
               <BookOpen className="w-12 h-12 text-slate-300 mx-auto mb-3" />
               <h3 className="text-sm font-bold text-slate-800">No materials available for the selected filters.</h3>
@@ -667,6 +682,7 @@ export const MasterNotesModule: React.FC = () => {
                 </button>
               )}
             </div>
+            )
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
               {filteredNotes.map(note => {

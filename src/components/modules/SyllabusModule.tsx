@@ -1,4 +1,8 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useDeferredValue } from 'react';
+import { matchesSearchTokens, SearchSeedProps } from '../../lib/globalSearch';
+import { ModuleSearchInput } from '../common/ModuleSearchInput';
+import { SearchEmptyState } from '../common/SearchEmptyState';
+import { ACADEMIC_SECTIONS, normalizeValidAcademicSection } from '../../lib/academicConstants';
 import {
   BookOpenCheck,
   CheckCircle2,
@@ -85,12 +89,17 @@ function getFileIcon(fileName?: string, fileType?: string) {
   return <FileText className="w-4 h-4 text-slate-500" />;
 }
 
-interface SyllabusModuleProps {
+interface SyllabusModuleProps extends SearchSeedProps {
   initialSubjectId?: string;
   initialDept?: string;
 }
 
-export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId, initialDept }) => {
+export const SyllabusModule: React.FC<SyllabusModuleProps> = ({
+  initialSubjectId,
+  initialDept,
+  initialSearchQuery,
+  searchSeedKey
+}) => {
   const { currentRole, actualRole, currentUser } = useAuth();
   const {
     subjects,
@@ -219,7 +228,15 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
   );
   const [filterSem, setFilterSem] = useState<string>('all');
   const [filterSection, setFilterSection] = useState<string>('all');
-  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState<string>(initialSearchQuery || '');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+
+  useEffect(() => {
+    if (initialSearchQuery && searchSeedKey) {
+      setSearchQuery(initialSearchQuery);
+      setFilterDept('all');
+    }
+  }, [initialSearchQuery, searchSeedKey]);
 
   // Keep HOD strictly locked to their department code
   useEffect(() => {
@@ -342,10 +359,13 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
     const normSubSec = (sub.section || '').replace(/^Section\s+/i, '').trim().toUpperCase();
     const matchSection = filterSection === 'all' || normSubSec === normFilterSec;
 
-    const matchSearch = !searchQuery.trim() ||
-      (sub.code || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (sub.name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (sub.description && sub.description.toLowerCase().includes(searchQuery.toLowerCase()));
+    const matchSearch = matchesSearchTokens(deferredSearchQuery, [
+      sub.code,
+      sub.name,
+      sub.description,
+      sub.departmentCode,
+      sub.facultyName
+    ]);
 
     return matchDept && matchSem && matchYear && matchSection && matchSearch;
   });
@@ -358,28 +378,28 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
       ? `${derivedYrNumber}${derivedYrNumber === 1 ? 'st' : derivedYrNumber === 2 ? 'nd' : derivedYrNumber === 3 ? 'rd' : 'th'} Year`
       : null;
 
-    // From sections database
+    // From sections database (restricted strictly to A & B)
     (sections || []).forEach(sec => {
       if (sec.status === 'inactive') return;
       if (filterDept !== 'all' && sec.departmentCode && sec.departmentCode.toUpperCase() !== filterDept.toUpperCase()) return;
       if (derivedYrLabel && sec.academicYear && sec.academicYear !== derivedYrLabel) return;
-      const clean = (sec.sectionName || '').replace(/^Section\s+/i, '').trim();
-      if (clean) secSet.add(clean);
+      const validSec = normalizeValidAcademicSection(sec.sectionName);
+      if (validSec) secSet.add(validSec);
     });
 
-    // From accessible subjects
+    // From accessible subjects (restricted strictly to A & B)
     (accessibleSubjects || []).forEach(sub => {
       const isDeptMatch = filterDept === 'all' ||
         sub.departmentCode?.toUpperCase() === filterDept.toUpperCase() ||
         (sub.department || '').toLowerCase().trim() === filterDept.toLowerCase().trim();
       if (!isDeptMatch) return;
       if (filterSem !== 'all' && sub.semester !== Number(filterSem)) return;
-      const clean = (sub.section || '').replace(/^Section\s+/i, '').trim();
-      if (clean && clean.toUpperCase() !== 'ALL') secSet.add(clean);
+      const validSec = normalizeValidAcademicSection(sub.section);
+      if (validSec) secSet.add(validSec);
     });
 
     if (secSet.size === 0) {
-      return ['A', 'B', 'C'];
+      return [...ACADEMIC_SECTIONS];
     }
     return Array.from(secSet).sort();
   }, [sections, accessibleSubjects, filterDept, filterSem]);
@@ -400,7 +420,7 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
     } else {
       setSelectedSubjectId(null);
     }
-  }, [accessibleSubjects, filterDept, filterSem, filterSection, searchQuery, derivedYear]);
+  }, [accessibleSubjects, filterDept, filterSem, filterSection, deferredSearchQuery, derivedYear]);
 
   const activeSubject = accessibleSubjects.find(s => s.id === selectedSubjectId) || matchingSubjects[0] || null;
 
@@ -418,6 +438,8 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
   }, [activeSubject, currentUser, currentRole, subjects]);
 
   const canEditCoverage = canEditSyllabus;
+  const canExtractSyllabus =
+    canEditCoverage && (currentRole === 'faculty' || currentRole === 'hod' || currentRole === 'admin');
 
   // Strict role permissions for uploading/managing study notes:
   // - Students: Strictly read-only
@@ -486,7 +508,7 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
       setSubDept(sub.department);
       setSubYear(sub.year || Math.ceil((sub.semester || 1) / 2));
       setSubSemester(sub.semester || 1);
-      setSubSection(sub.section || 'A');
+      setSubSection(normalizeValidAcademicSection(sub.section) || ACADEMIC_SECTIONS[0]);
       setSubCredits(sub.credits || 3);
       setSubType(sub.type || 'theory');
       setSubFacultyId(sub.facultyId || '');
@@ -498,7 +520,7 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
       setSubDept(departments[0]?.name || 'Computer Science & Engineering');
       setSubYear(3);
       setSubSemester(5);
-      setSubSection('A');
+      setSubSection(ACADEMIC_SECTIONS[0]);
       setSubCredits(4);
       setSubType('theory');
       setSubFacultyId(facultyUsers[0]?.id || '');
@@ -514,6 +536,12 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
       return;
     }
 
+    const normalizedSubSection = normalizeValidAcademicSection(subSection);
+    if (!normalizedSubSection) {
+      showNotification('error', 'Only Section A or Section B is permitted.');
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const assignedFac = facultyUsers.find(f => f.id === subFacultyId);
@@ -526,7 +554,7 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
           department: subDept,
           year: Number(subYear),
           semester: Number(subSemester),
-          section: subSection,
+          section: normalizedSubSection,
           credits: Number(subCredits),
           type: subType,
           facultyId: assignedFac?.id || currentUser?.id || 'faculty',
@@ -543,7 +571,7 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
           department: subDept,
           year: Number(subYear),
           semester: Number(subSemester),
-          section: subSection,
+          section: normalizedSubSection,
           credits: Number(subCredits),
           type: subType,
           facultyId: assignedFac?.id || currentUser?.id || 'faculty',
@@ -837,14 +865,16 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
       const classroomId = (activeSubject as any).classroomId || matchedSection?.id || `sec-${activeSubject.section || 'A'}`;
       const departmentId = (activeSubject as any).departmentId || (departments.find(d => d.code === activeSubject.departmentCode || d.name === activeSubject.department)?.id) || activeSubject.departmentCode || 'general';
 
-      setUploadProgress(50);
-
-      const { downloadUrl, storagePath } = await uploadUnitNoteFile(selectedNoteFile, {
-        departmentId,
-        classroomId,
-        subjectId: activeSubject.id,
-        unitId: uploadTargetUnit.id
-      });
+      const { downloadUrl, storagePath } = await uploadUnitNoteFile(
+        selectedNoteFile,
+        {
+          departmentId,
+          classroomId,
+          subjectId: activeSubject.id,
+          unitId: uploadTargetUnit.id
+        },
+        (pct) => setUploadProgress(Math.max(10, Math.min(90, Math.round(pct * 0.9))))
+      );
 
       setUploadProgress(85);
 
@@ -957,18 +987,17 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
         unitId: replacingNote.unitId
       });
 
-      if (replacingNote.storagePath) {
-        await deleteUnitNoteFile(replacingNote.storagePath);
-      }
-
-      await updateNote(replacingNote.id, {
-        fileUrl: downloadUrl,
-        storagePath,
-        fileName: replaceFile.name,
-        fileSize: formatFileSize(replaceFile.size),
-        fileType: replaceFile.name.split('.').pop()?.toUpperCase() || 'DOCUMENT',
-        updatedAt: new Date().toISOString()
-      });
+      await Promise.allSettled([
+        updateNote(replacingNote.id, {
+          fileUrl: downloadUrl,
+          storagePath,
+          fileName: replaceFile.name,
+          fileSize: formatFileSize(replaceFile.size),
+          fileType: replaceFile.name.split('.').pop()?.toUpperCase() || 'DOCUMENT',
+          updatedAt: new Date().toISOString()
+        }),
+        replacingNote.storagePath ? deleteUnitNoteFile(replacingNote.storagePath) : Promise.resolve()
+      ]);
 
       showNotification('success', `File for "${replacingNote.title}" replaced successfully.`);
       setIsReplaceModalOpen(false);
@@ -986,16 +1015,16 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
       return;
     }
     try {
-      setIsSubmitting(true);
-      if (note.storagePath) {
-        await deleteUnitNoteFile(note.storagePath);
+      const [docResult] = await Promise.allSettled([
+        deleteNote(note.id),
+        note.storagePath ? deleteUnitNoteFile(note.storagePath) : Promise.resolve()
+      ]);
+      if (docResult.status === 'rejected') {
+        throw docResult.reason;
       }
-      await deleteNote(note.id);
       showNotification('success', `Note "${note.title}" deleted.`);
     } catch (err: any) {
       showNotification('error', err?.message || 'Failed to delete note.');
-    } finally {
-      setIsSubmitting(false);
     }
   };
 
@@ -1187,16 +1216,11 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
           {/* 4. Subject Search Input */}
           <div>
             <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Search Subject</label>
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
-              <input
-                type="text"
-                placeholder="Code or title..."
-                value={searchQuery}
-                onChange={e => setSearchQuery(e.target.value)}
-                className="w-full text-xs pl-8 pr-2 py-1.5 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white focus:ring-1 focus:ring-[#4F46E5]"
-              />
-            </div>
+            <ModuleSearchInput
+              value={searchQuery}
+              onChange={setSearchQuery}
+              placeholder="Code or title..."
+            />
           </div>
         </div>
       </div>
@@ -1227,25 +1251,16 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
           )}
         </div>
       ) : matchingSubjects.length === 0 ? (
-        /* Empty State: Filters Returned 0 Matches */
-        <div className="bg-white rounded-lg border border-[#E2E8F0] p-10 text-center shadow-xs">
-          <AlertCircle className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-          <h3 className="text-sm font-bold text-[#0F172A]">No Subjects Match Filter Criteria</h3>
-          <p className="text-xs text-slate-500 max-w-md mx-auto mt-1 leading-relaxed mb-4">
-            No course subjects found matching your selected department, semester, section, or search query.
-          </p>
-          <button
-            onClick={() => {
-              setFilterDept('all');
-              setFilterSem('all');
-              setFilterSection('all');
-              setSearchQuery('');
-            }}
-            className="px-3.5 py-1.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-xs cursor-pointer"
-          >
-            Clear Filter Controls
-          </button>
-        </div>
+        <SearchEmptyState
+          query={searchQuery}
+          onClear={() => {
+            setFilterDept('all');
+            setFilterSem('all');
+            setFilterSection('all');
+            setSearchQuery('');
+          }}
+          contextLabel="course subjects"
+        />
       ) : (
         /* Active View: Subject Selector Tabs & Full Syllabus Builder */
         <div className="space-y-5">
@@ -1447,14 +1462,16 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
 
                   {canEditCoverage && (
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setIsSmartUploadOpen(true)}
-                        className="px-3.5 py-1.5 rounded bg-[#1B8B67] hover:bg-[#167557] text-white font-semibold text-xs flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer active:scale-95"
-                      >
-                        <UploadCloud className="w-3.5 h-3.5" />
-                        Upload Syllabus Image
-                      </button>
+                      {canExtractSyllabus && (
+                        <button
+                          type="button"
+                          onClick={() => setIsSmartUploadOpen(true)}
+                          className="px-3.5 py-1.5 rounded bg-[#1B8B67] hover:bg-[#167557] text-white font-semibold text-xs flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer active:scale-95"
+                        >
+                          <UploadCloud className="w-3.5 h-3.5" />
+                          Upload Syllabus Image
+                        </button>
+                      )}
                       <button
                         onClick={() => openUnitModal()}
                         className="px-3.5 py-1.5 rounded bg-[#0F172A] hover:bg-slate-800 text-white font-semibold text-xs flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer active:scale-95"
@@ -1476,14 +1493,16 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
                     </p>
                     {canEditCoverage && (
                       <div className="flex flex-wrap items-center justify-center gap-2.5">
-                        <button
-                          type="button"
-                          onClick={() => setIsSmartUploadOpen(true)}
-                          className="px-4 py-2 rounded bg-[#1B8B67] hover:bg-[#167557] text-white font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
-                        >
-                          <UploadCloud className="w-3.5 h-3.5" />
-                          Upload Syllabus Image
-                        </button>
+                        {canExtractSyllabus && (
+                          <button
+                            type="button"
+                            onClick={() => setIsSmartUploadOpen(true)}
+                            className="px-4 py-2 rounded bg-[#1B8B67] hover:bg-[#167557] text-white font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                          >
+                            <UploadCloud className="w-3.5 h-3.5" />
+                            Upload Syllabus Image
+                          </button>
+                        )}
                         <button
                           onClick={() => openUnitModal()}
                           className="px-3.5 py-2 rounded bg-[#0F172A] hover:bg-slate-800 text-white font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
@@ -2112,9 +2131,9 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
                     onChange={e => setSubSection(e.target.value)}
                     className="w-full text-xs p-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] font-medium text-slate-900 focus:bg-white focus:ring-1 focus:ring-[#4F46E5]"
                   >
-                    <option value="A">Sec A</option>
-                    <option value="B">Sec B</option>
-                    <option value="C">Sec C</option>
+                    {ACADEMIC_SECTIONS.map(sec => (
+                      <option key={sec} value={sec}>Sec {sec}</option>
+                    ))}
                   </select>
                 </div>
 

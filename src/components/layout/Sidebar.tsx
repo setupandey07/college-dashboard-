@@ -18,13 +18,21 @@ import {
   BookMarked,
   Compass,
   Sparkles,
-  BarChart3
+  BarChart3,
+  PlaneTakeoff,
+  ClipboardCheck,
+  QrCode,
+  LifeBuoy,
+  ClipboardList,
+  FileCheck2,
+  CalendarPlus
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useAcademicData } from '../../context/AcademicDataContext';
 import { UserRole } from '../../types';
 import { SidebarCampusLineArt } from '../common/AcademicIllustrations';
 import { getUnreadCircularsCount } from '../../lib/announcementUtils';
+import { prefetchRouteChunk } from '../../lib/routePrefetch';
 
 export type NavTab =
   | 'dashboard'
@@ -40,6 +48,15 @@ export type NavTab =
   | 'queries'
   | 'innovation'
   | 'mentor_insight'
+  | 'outing'
+  | 'outing-approvals'
+  | 'gate-scanner'
+  | 'complaints'
+  | 'complaint-desk'
+  | 'medical-od-leave'
+  | 'leave-approvals'
+  | 'student-welfare'
+  | 'welfare-approvals'
   | 'reports'
   | 'announcements'
   | 'lab_ops'
@@ -89,10 +106,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const menuItems: MenuItem[] = [
     {
+      id: 'gate-scanner',
+      label: 'Main Gate Scanner',
+      icon: QrCode,
+      roles: ['security_guard', 'admin']
+    },
+    {
+      id: 'welfare-approvals',
+      label: 'Student Welfare & Events',
+      icon: Sparkles,
+      roles: ['associate_dean', 'admin', 'hod']
+    },
+    {
       id: 'dashboard',
       label: 'Dashboard',
       icon: LayoutDashboard,
-      roles: ['admin', 'hod', 'faculty', 'lab_assistant', 'student']
+      roles: ['admin', 'hod', 'faculty', 'lab_assistant', 'student', 'caretaker']
+    },
+    {
+      id: 'outing-approvals',
+      label: 'Outing Approvals',
+      icon: ClipboardCheck,
+      roles: ['caretaker', 'admin']
     },
     {
       id: 'allocated_courses',
@@ -188,10 +223,52 @@ export const Sidebar: React.FC<SidebarProps> = ({
       badgeVariant: 'green'
     },
     {
+      id: 'outing',
+      label: 'Non-Local Outing',
+      icon: PlaneTakeoff,
+      roles: ['student'],
+      section: 'GOVERNANCE & SUPPORT'
+    },
+    {
+      id: 'complaints',
+      label: 'Complaints & Helpdesk',
+      icon: LifeBuoy,
+      roles: ['student'],
+      section: 'GOVERNANCE & SUPPORT'
+    },
+    {
+      id: 'medical-od-leave',
+      label: 'Medical & OD Leave',
+      icon: FileCheck2,
+      roles: ['student'],
+      section: 'GOVERNANCE & SUPPORT'
+    },
+    {
+      id: 'student-welfare',
+      label: 'Clubs & Event Proposals',
+      icon: CalendarPlus,
+      roles: ['student'],
+      section: 'GOVERNANCE & SUPPORT'
+    },
+    {
+      id: 'complaint-desk',
+      label: 'Complaint Desk',
+      icon: ClipboardList,
+      roles: ['admin', 'hod'],
+      section: 'GOVERNANCE & SUPPORT'
+    },
+    {
+      id: 'leave-approvals',
+      label: 'Leave & OD Approvals',
+      icon: ClipboardCheck,
+      roles: ['faculty', 'hod', 'admin'],
+      section: 'GOVERNANCE & SUPPORT'
+    },
+    {
       id: 'announcements',
       label: 'Circulars & Notices',
       icon: Megaphone,
-      roles: ['admin', 'hod', 'faculty', 'lab_assistant', 'student'],
+      roles: ['admin', 'associate_dean', 'hod', 'faculty', 'lab_assistant', 'student', 'caretaker', 'security_guard'],
       section: 'GOVERNANCE & SUPPORT',
       badge: unreadCircularsCount > 0 ? (unreadCircularsCount > 9 ? '9+' : unreadCircularsCount) : undefined,
       badgeVariant: 'red'
@@ -200,7 +277,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'profile',
       label: 'Official Profile',
       icon: User,
-      roles: ['admin', 'hod', 'faculty', 'lab_assistant', 'student'],
+      roles: ['admin', 'associate_dean', 'hod', 'faculty', 'lab_assistant', 'student', 'caretaker', 'security_guard'],
       section: 'GOVERNANCE & SUPPORT'
     }
   ];
@@ -263,6 +340,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               return (
                 <button
                   key={item.id}
+                  onMouseEnter={() => prefetchRouteChunk(item.id, currentRole)}
+                  onFocus={() => prefetchRouteChunk(item.id, currentRole)}
                   onClick={() => {
                     onSelectTab(item.id);
                     onCloseMobile();
@@ -314,6 +393,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   return (
                     <button
                       key={item.id}
+                      onMouseEnter={() => prefetchRouteChunk(item.id, currentRole)}
+                      onFocus={() => prefetchRouteChunk(item.id, currentRole)}
                       onClick={() => {
                         onSelectTab(item.id);
                         onCloseMobile();

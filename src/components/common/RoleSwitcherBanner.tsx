@@ -4,17 +4,20 @@ import { useAuth } from '../../context/AuthContext';
 import { ShieldCheck, ChevronUp, ChevronDown, Check, RotateCcw, Eye, Sparkles } from 'lucide-react';
 
 export const RoleSwitcherBanner: React.FC = () => {
-  const { currentRole, setRole, returnToAdmin, currentUser, isDevRoleSwitcherActive } = useAuth();
+  const { currentRole, actualRole, setRole, returnToAdmin, currentUser, isDevRoleSwitcherActive } = useAuth();
   const [isMinimized, setIsMinimized] = useState(false);
 
   // Strictly for authentic Admin users only
-  if (!isDevRoleSwitcherActive) return null;
+  if (!isDevRoleSwitcherActive || actualRole !== 'admin') return null;
 
   const roles: { role: UserRole; label: string; icon: string }[] = [
     { role: 'admin', label: 'Admin (Dean)', icon: '🏛️' },
+    { role: 'associate_dean', label: 'Associate Dean (SW)', icon: '🎭' },
     { role: 'hod', label: 'HOD (CSE)', icon: '🎓' },
     { role: 'faculty', label: 'Faculty', icon: '📚' },
     { role: 'lab_assistant', label: 'Lab Assistant', icon: '🔬' },
+    { role: 'caretaker', label: 'Caretaker', icon: '🛂' },
+    { role: 'security_guard', label: 'Security Guard', icon: '🛡️' },
     { role: 'student', label: 'Student', icon: '🎒' }
   ];
 

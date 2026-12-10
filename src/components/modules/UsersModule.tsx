@@ -1,4 +1,7 @@
-import React, { useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { matchesSearchTokens, SearchSeedProps } from '../../lib/globalSearch';
+import { ModuleSearchInput } from '../common/ModuleSearchInput';
+import { SearchEmptyState } from '../common/SearchEmptyState';
 import {
   Users,
   Search,
@@ -30,13 +33,19 @@ import { updateUserProfile } from '../../services/firestore/users';
 import { updateStudentProfile } from '../../services/firestore/students';
 import { compareRollNumbers } from '../../lib/academicSort';
 import {
+  ACADEMIC_SECTIONS,
+  formatAcademicSectionLabel,
+  isValidAcademicSection,
+  toAcademicSectionLabelIfValid
+} from '../../lib/academicConstants';
+import {
   sanitizePhoneInput,
   validatePhoneNumber,
   handlePhoneKeyDown,
   isValid10DigitPhone
 } from '../../lib/phoneValidation';
 
-export const UsersModule: React.FC = () => {
+export const UsersModule: React.FC<SearchSeedProps> = ({ initialSearchQuery, searchSeedKey }) => {
   const { currentUser, currentRole } = useAuth();
   const {
     users,
@@ -53,7 +62,14 @@ export const UsersModule: React.FC = () => {
     assignFacultySubjects
   } = useAcademicData();
   const [roleFilter, setRoleFilter] = useState<string>('all');
-  const [search, setSearch] = useState<string>('');
+  const [search, setSearch] = useState<string>(initialSearchQuery || '');
+  const deferredSearch = useDeferredValue(search);
+
+  useEffect(() => {
+    if (initialSearchQuery && searchSeedKey) {
+      setSearch(initialSearchQuery);
+    }
+  }, [initialSearchQuery, searchSeedKey]);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [isPurging, setIsPurging] = useState(false);
@@ -72,7 +88,7 @@ export const UsersModule: React.FC = () => {
     hodDeptName !== 'unassigned department'
   );
 
-  const isUserInHodDept = (u: UserProfile) => {
+  const isUserInHodDept = useCallback((u: UserProfile) => {
     if (currentRole !== 'hod') return true;
     if (!isHodAssigned) return false;
     const uCode = (u.departmentCode || '').toUpperCase().trim();
@@ -81,7 +97,7 @@ export const UsersModule: React.FC = () => {
       (hodDeptCode && uCode === hodDeptCode) ||
       (hodDeptName && (uDept === hodDeptName || uDept.includes(hodDeptName) || hodDeptName.includes(uDept)))
     );
-  };
+  }, [currentRole, isHodAssigned, hodDeptCode, hodDeptName]);
 
   // Dedicated Member Inspection / Dossier State
   const [inspectingUser, setInspectingUser] = useState<UserProfile | null>(null);
@@ -119,16 +135,8 @@ export const UsersModule: React.FC = () => {
 
   const activeDept = departments.find(d => d.code === selectedDeptCode);
 
-  // Clean Section list: Strictly database sections, Section A & Section B (no synthetic C, D, or random numbers)
-  const availableSections = Array.from(
-    new Set([
-      ...(sections || [])
-        .map(s => s.sectionName)
-        .filter(sec => sec === 'Section A' || sec === 'Section B' || sec === 'A' || sec === 'B'),
-      'Section A',
-      'Section B'
-    ])
-  );
+  // Clean Section list: Strictly Section A & Section B
+  const availableSections = ACADEMIC_SECTIONS.map(formatAcademicSectionLabel);
 
   const handleOpenInspect = (user: UserProfile) => {
     if (currentRole === 'hod' && !isUserInHodDept(user)) {
@@ -144,7 +152,7 @@ export const UsersModule: React.FC = () => {
     setEditFormData({
       regId: user.regId || '',
       semester: user.semester || 0,
-      section: user.section || '',
+      section: toAcademicSectionLabelIfValid(user.section) || '',
       currentAcademicYear: user.currentAcademicYear || (user.semester ? `${Math.ceil(user.semester / 2)}${Math.ceil(user.semester / 2) === 1 ? 'st' : Math.ceil(user.semester / 2) === 2 ? 'nd' : Math.ceil(user.semester / 2) === 3 ? 'rd' : 'th'} Year` : ''),
       phone: user.phone || '',
       parentName: user.parentName || user.guardianName || '',
@@ -204,6 +212,16 @@ export const UsersModule: React.FC = () => {
       }
     }
 
+    if (inspectingUser.role === 'student' && editFormData.section.trim() && !isValidAcademicSection(editFormData.section)) {
+      showNotification('error', 'Only Section A or Section B is permitted.');
+      return;
+    }
+
+    if (inspectingUser.role === 'student' && !toAcademicSectionLabelIfValid(editFormData.section)) {
+      showNotification('error', 'Please select Section A or Section B for the student.');
+      return;
+    }
+
     setIsSavingUser(true);
     try {
       // HOD cannot reassign someone outside their department
@@ -226,8 +244,9 @@ export const UsersModule: React.FC = () => {
 
       if (inspectingUser.role === 'student') {
         const semNum = Number(editFormData.semester) || 0;
+        const normalizedSection = toAcademicSectionLabelIfValid(editFormData.section) || '';
         updates.semester = semNum;
-        updates.section = editFormData.section;
+        updates.section = normalizedSection;
         updates.currentAcademicYear = editFormData.currentAcademicYear;
         updates.parentName = editFormData.parentName.trim();
         updates.guardianName = editFormData.parentName.trim();
@@ -249,7 +268,7 @@ export const UsersModule: React.FC = () => {
           rollNumber: editFormData.regId.trim(),
           registrationNumber: editFormData.regId.trim(),
           semester: Number(editFormData.semester) || 0,
-          section: editFormData.section,
+          section: toAcademicSectionLabelIfValid(editFormData.section) || '',
           year: studentYear,
           departmentId: targetDept ? targetDept.id : undefined,
           departmentName: targetDept ? targetDept.name : undefined
@@ -272,27 +291,28 @@ export const UsersModule: React.FC = () => {
   };
 
   // 100% Database-driven filter + HOD Department-level Isolation
-  const filteredUsers = users.filter(u => {
-    // HOD is strictly restricted to members of their own department
-    if (currentRole === 'hod' && !isUserInHodDept(u)) {
-      return false;
-    }
-    const matchesRole = roleFilter === 'all' || u.role === roleFilter;
-    const matchesSearch =
-      u.name.toLowerCase().includes(search.toLowerCase()) ||
-      u.email.toLowerCase().includes(search.toLowerCase()) ||
-      (u.regId && u.regId.toLowerCase().includes(search.toLowerCase())) ||
-      (u.department && u.department.toLowerCase().includes(search.toLowerCase()));
-    return matchesRole && matchesSearch;
-  }).sort((a, b) => {
-    // Sort students by official roll number / USN
-    if (a.role === 'student' && b.role === 'student') {
-      return compareRollNumbers(a.regId, b.regId);
-    }
-    if (a.role === 'student') return 1;
-    if (b.role === 'student') return -1;
-    return a.name.localeCompare(b.name);
-  });
+  const filteredUsers = useMemo(() => {
+    const q = deferredSearch.trim().toLowerCase();
+    return users
+      .filter((u) => {
+        // HOD is strictly restricted to members of their own department
+        if (currentRole === 'hod' && !isUserInHodDept(u)) {
+          return false;
+        }
+        const matchesRole = roleFilter === 'all' || u.role === roleFilter;
+        if (!matchesRole) return false;
+        return matchesSearchTokens(deferredSearch, [u.name, u.email, u.regId, u.department, u.departmentCode, u.role]);
+      })
+      .sort((a, b) => {
+        // Sort students by official roll number / USN
+        if (a.role === 'student' && b.role === 'student') {
+          return compareRollNumbers(a.regId, b.regId);
+        }
+        if (a.role === 'student') return 1;
+        if (b.role === 'student') return -1;
+        return a.name.localeCompare(b.name);
+      });
+  }, [users, currentRole, isUserInHodDept, roleFilter, deferredSearch]);
 
   const getInitials = (name: string) => {
     const parts = name.replace(/^Dr\.\s*|^Prof\.\s*|^Mr\.\s*/i, '').trim().split(' ');
@@ -320,6 +340,11 @@ export const UsersModule: React.FC = () => {
       return;
     }
 
+    if (role === 'student' && section.trim() && !isValidAcademicSection(section)) {
+      showNotification('error', 'Only Section A or Section B is permitted.');
+      return;
+    }
+
     const effectiveDeptCode = selectedDeptCode || 'UNASSIGNED';
     const deptInfo = departments.find(d => d.code === effectiveDeptCode);
     const deptName = deptInfo ? deptInfo.name : (effectiveDeptCode || 'Unassigned Department');
@@ -337,7 +362,7 @@ export const UsersModule: React.FC = () => {
       regId: regId || (deptCode !== 'UNASSIGNED' ? `USN-${deptCode}-${Date.now().toString().slice(-4)}` : `USN-${Date.now().toString().slice(-4)}`),
       designation: designation || (role === 'student' ? (semNum > 0 && deptCode !== 'UNASSIGNED' ? `B.Tech ${deptCode} Sem ${semNum}` : 'Student (Unassigned)') : 'Faculty Member'),
       semester: role === 'student' ? (semNum > 0 ? semNum : undefined) : undefined,
-      section: role === 'student' ? (section || undefined) : undefined,
+      section: role === 'student' ? (toAcademicSectionLabelIfValid(section) || undefined) : undefined,
       currentAcademicYear: role === 'student' ? (currentAcademicYear || undefined) : undefined,
       joiningYear: '2026',
       status: 'active'
@@ -371,9 +396,9 @@ export const UsersModule: React.FC = () => {
       return;
     }
 
+    setDeleteConfirmId(null);
     try {
       await deleteUser(userId);
-      setDeleteConfirmId(null);
       showNotification('success', 'User removed from institutional records.');
     } catch (err: any) {
       showNotification('error', err?.message || 'Failed to delete user.');
@@ -467,20 +492,16 @@ export const UsersModule: React.FC = () => {
 
       {/* Filter and Search */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-3.5 rounded-2xl border border-[#D9E6DE] text-xs shadow-xs">
-        <div className="relative flex-1 max-w-md">
-          <Search className="w-3.5 h-3.5 text-[#6F8B7F] absolute left-3 top-3" />
-          <input
-            type="text"
-            placeholder="Search by name, email, Roll No / USN, department..."
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            className="w-full text-xs pl-9 pr-3 py-2 rounded-xl border border-[#D9E6DE] bg-[#F4F8F6] text-[#14382C] placeholder-[#6F8B7F] focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#1B8B67]"
-          />
-        </div>
+        <ModuleSearchInput
+          value={search}
+          onChange={setSearch}
+          placeholder="Search by name, email, Roll No / USN, department..."
+          className="flex-1 max-w-md"
+        />
 
         <div className="flex flex-wrap items-center gap-1 text-xs">
           <span className="text-[#527568] font-bold mr-1">Role:</span>
-          {['all', 'admin', 'hod', 'faculty', 'lab_assistant', 'student'].map(r => (
+          {['all', 'admin', 'hod', 'faculty', 'lab_assistant', 'caretaker', 'security_guard', 'associate_dean', 'student'].map(r => (
             <button
               key={r}
               onClick={() => setRoleFilter(r)}
@@ -520,10 +541,14 @@ export const UsersModule: React.FC = () => {
           </button>
         </div>
       ) : filteredUsers.length === 0 ? (
-        <div className="bg-white rounded-lg border border-[#E2E8F0] p-8 text-center text-xs text-slate-500 shadow-2xs">
-          <Users className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-          No institutional members match your search criteria.
-        </div>
+        <SearchEmptyState
+          query={search}
+          onClear={() => {
+            setSearch('');
+            setRoleFilter('all');
+          }}
+          contextLabel="institutional members"
+        />
       ) : (
         <div className="bg-white rounded-lg border border-[#E2E8F0] shadow-2xs overflow-hidden">
           <div className="overflow-x-auto">
@@ -709,6 +734,9 @@ export const UsersModule: React.FC = () => {
                     <option value="lab_assistant">Lab Assistant</option>
                     {currentRole !== 'hod' && (
                       <>
+                        <option value="caretaker">Hostel Caretaker</option>
+                        <option value="security_guard">Main Gate Security Guard</option>
+                        <option value="associate_dean">Associate Dean (SW)</option>
                         <option value="hod">Head of Department (HOD)</option>
                         <option value="admin">Administrator</option>
                       </>
@@ -1161,16 +1189,23 @@ export const UsersModule: React.FC = () => {
                             )}
                           </div>
                           {isEditingUser ? (
-                            <select
-                              value={editFormData.section}
-                              onChange={e => setEditFormData({ ...editFormData, section: e.target.value })}
-                              className="w-full p-2 rounded border border-[#E2E8F0] bg-white text-xs font-medium"
-                            >
-                              <option value="">Unassigned / Select Section</option>
-                              {availableSections.map(secName => (
-                                <option key={secName} value={secName}>{secName}</option>
-                              ))}
-                            </select>
+                            <div>
+                              <select
+                                value={editFormData.section}
+                                onChange={e => setEditFormData({ ...editFormData, section: e.target.value })}
+                                className="w-full p-2 rounded border border-[#E2E8F0] bg-white text-xs font-medium"
+                              >
+                                <option value="">Unassigned / Select Section</option>
+                                {availableSections.map(secName => (
+                                  <option key={secName} value={secName}>{secName}</option>
+                                ))}
+                              </select>
+                              {inspectingUser.section && !isValidAcademicSection(inspectingUser.section) && !editFormData.section && (
+                                <p className="text-[10px] text-amber-700 mt-1 font-medium">
+                                  Legacy section (&ldquo;{inspectingUser.section}&rdquo;) is invalid. Please pick Section A or Section B.
+                                </p>
+                              )}
+                            </div>
                           ) : (
                             <div className="p-2 rounded bg-slate-50 border border-slate-200 text-slate-800 font-medium">
                               {inspectingUser.section || 'Unassigned'}

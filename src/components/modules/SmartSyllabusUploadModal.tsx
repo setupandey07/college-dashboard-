@@ -478,6 +478,8 @@ export const SmartSyllabusUploadModal: React.FC<SmartSyllabusUploadModalProps> =
                       <img
                         src={previewUrl}
                         alt="Selected syllabus preview"
+                        loading="lazy"
+                        decoding="async"
                         className="max-h-[350px] w-auto object-contain rounded-lg"
                       />
                     </div>
@@ -539,6 +541,8 @@ export const SmartSyllabusUploadModal: React.FC<SmartSyllabusUploadModalProps> =
                       <img
                         src={previewUrl}
                         alt="Uploaded syllabus reference"
+                        loading="lazy"
+                        decoding="async"
                         className="w-full max-h-[420px] object-contain rounded-lg"
                       />
                     </div>

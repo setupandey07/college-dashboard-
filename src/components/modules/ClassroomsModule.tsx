@@ -27,6 +27,11 @@ import {
   getSectionAssignedSubjects,
   normalizeSectionCode
 } from '../../lib/subjectSync';
+import {
+  ACADEMIC_SECTIONS,
+  formatAcademicSectionLabel,
+  toAcademicSectionLabelIfValid
+} from '../../lib/academicConstants';
 
 interface ClassroomsModuleProps {
   onNavigateToSyllabus?: (subjectId: string) => void;
@@ -63,7 +68,7 @@ export const ClassroomsModule: React.FC<ClassroomsModuleProps> = ({ onNavigateTo
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [formDeptCode, setFormDeptCode] = useState(isHod ? userDeptCode : (departments[0]?.code || ''));
   const [formAcademicYear, setFormAcademicYear] = useState('2nd Year');
-  const [formSectionName, setFormSectionName] = useState('Section A');
+  const [formSectionName, setFormSectionName] = useState<string>(formatAcademicSectionLabel(ACADEMIC_SECTIONS[0]));
   const [formRoomNumber, setFormRoomNumber] = useState('Room 101');
   const [formCapacity, setFormCapacity] = useState<number>(60);
   const [formClassTeacherId, setFormClassTeacherId] = useState('');
@@ -228,8 +233,9 @@ export const ClassroomsModule: React.FC<ClassroomsModuleProps> = ({ onNavigateTo
   // Create Classroom Submit (Admin / HOD)
   const handleCreateClassroom = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formSectionName.trim()) {
-      showNotification('error', 'Section name is required.');
+    const validSectionLabel = toAcademicSectionLabelIfValid(formSectionName);
+    if (!validSectionLabel) {
+      showNotification('error', 'Only Section A or Section B is permitted.');
       return;
     }
 
@@ -250,7 +256,7 @@ export const ClassroomsModule: React.FC<ClassroomsModuleProps> = ({ onNavigateTo
         departmentName: targetDept.name,
         academicYear: formAcademicYear,
         yearNumber: yearNum,
-        sectionName: formSectionName.trim(),
+        sectionName: validSectionLabel,
         roomNumber: formRoomNumber.trim(),
         capacity: Number(formCapacity) || 60,
         classTeacherId: formClassTeacherId || undefined,
@@ -562,10 +568,10 @@ export const ClassroomsModule: React.FC<ClassroomsModuleProps> = ({ onNavigateTo
                     onChange={e => setFormSectionName(e.target.value)}
                     className="w-full p-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] text-slate-800 font-semibold focus:bg-white focus:ring-1 focus:ring-[#4F46E5]"
                   >
-                    <option value="Section A">Section A</option>
-                    <option value="Section B">Section B</option>
-                    <option value="Section C">Section C</option>
-                    <option value="Section D">Section D</option>
+                    {ACADEMIC_SECTIONS.map(sec => {
+                      const label = formatAcademicSectionLabel(sec);
+                      return <option key={sec} value={label}>{label}</option>;
+                    })}
                   </select>
                 </div>
               </div>

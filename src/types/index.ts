@@ -1,4 +1,4 @@
-export type UserRole = 'admin' | 'hod' | 'faculty' | 'lab_assistant' | 'student';
+export type UserRole = 'admin' | 'hod' | 'faculty' | 'lab_assistant' | 'caretaker' | 'security_guard' | 'associate_dean' | 'student';
 
 export interface UserProfile {
   id: string;
@@ -18,6 +18,7 @@ export interface UserProfile {
 
   // Common Profile Fields
   isProfileComplete?: boolean;
+  profileCompleted?: boolean;
   dateOfBirth?: string;
   gender?: 'male' | 'female' | 'other' | 'prefer_not_to_say';
   address?: string;
@@ -31,6 +32,8 @@ export interface UserProfile {
   parentPhone?: string;
   guardianName?: string;
   guardianContact?: string;
+  hostelBlock?: string;
+  roomNumber?: string;
   admissionYear?: number | string;
   currentAcademicYear?: string;
 
@@ -58,6 +61,9 @@ export interface UserProfile {
   mentorDepartment?: string;
   mentorAssignedAt?: string;
   mentorshipProfile?: StudentMentorshipProfile;
+
+  // Caretaker Signature Preference
+  savedSignatureDataUrl?: string;
 }
 
 export interface StudentMentorshipProfile {
@@ -654,3 +660,205 @@ export interface InternalAudit {
   createdByName: string;
 }
 
+export type OutingStatus = 'pending' | 'approved' | 'rejected';
+
+export type GateMovementStatus = 'not_departed' | 'checked_out' | 'checked_in';
+
+export interface OutingRequest {
+  id: string;
+  studentUid: string;
+  studentName: string;
+  studentPhotoUrl?: string;
+  usn: string;
+  departmentCode: string;
+  semester: number;
+  studentEmail: string;
+  studentPhone: string;
+  hostelBlock: string;
+  roomNumber: string;
+  outingType: 'non-local';
+  destinationCity: string;
+  destinationAddress: string;
+  reason: string;
+  modeOfTransport: string;
+  departureDateTime: string;
+  expectedReturnDateTime: string;
+  parentName: string;
+  parentPhone: string;
+  parentInformedConfirmed: boolean;
+  status: OutingStatus;
+  passCode?: string;
+  caretakerUid?: string;
+  caretakerName?: string;
+  caretakerSignatureDataUrl?: string;
+  caretakerRemarks?: string;
+  parentVerifiedByCaretaker?: boolean;
+  verifiedAt?: string;
+  gateStatus?: GateMovementStatus;
+  checkedOutAt?: string;
+  checkedOutByUid?: string;
+  checkedOutByName?: string;
+  checkedInAt?: string;
+  checkedInByUid?: string;
+  checkedInByName?: string;
+  gateRemarks?: string;
+  createdAt: string;
+  updatedAt?: any;
+}
+
+export interface GateScanLog {
+  id: string;
+  outingId: string;
+  gatePassCode: string;
+  studentUid: string;
+  studentName: string;
+  usn: string;
+  hostelBlock: string;
+  action: 'check_out' | 'check_in';
+  guardUid: string;
+  guardName: string;
+  remarks?: string;
+  scannedAt: string;
+}
+
+export type ComplaintCategory =
+  | 'hostel'
+  | 'mess'
+  | 'wifi_it'
+  | 'classroom_lab'
+  | 'sanitation'
+  | 'ragging_safety'
+  | 'other';
+
+export type ComplaintPriority = 'low' | 'medium' | 'high' | 'urgent';
+
+export type ComplaintStatus = 'open' | 'in_progress' | 'resolved' | 'rejected';
+
+export interface CampusComplaint {
+  id: string;
+  ticketCode: string;
+  studentUid: string;
+  studentName: string;
+  usn: string;
+  departmentCode: string;
+  studentPhone: string;
+  category: ComplaintCategory;
+  priority: ComplaintPriority;
+  title: string;
+  description: string;
+  location: string;
+  isAnonymous: boolean;
+  evidenceUrl?: string;
+  status: ComplaintStatus;
+  assignedToRole?: string;
+  handledByUid?: string;
+  handledByName?: string;
+  resolutionRemarks?: string;
+  resolvedAt?: string;
+  studentRating?: number;
+  studentFeedback?: string;
+  reopenCount?: number;
+  reopenReason?: string;
+  createdAt: string;
+  updatedAt?: any;
+}
+
+export type LeaveCategory =
+  | 'medical'
+  | 'on_duty_hackathon'
+  | 'on_duty_sports'
+  | 'on_duty_conference'
+  | 'on_duty_nss_ncc'
+  | 'other_official';
+
+export type LeaveRequestStatus =
+  | 'submitted'
+  | 'faculty_recommended'
+  | 'approved'
+  | 'rejected';
+
+export interface StudentLeaveRequest {
+  id: string;
+  leaveCode: string;
+  studentUid: string;
+  studentName: string;
+  usn: string;
+  departmentCode: string;
+  semester: number;
+  section: string;
+  studentPhone: string;
+  category: LeaveCategory;
+  title: string;
+  reason: string;
+  issuerOrOrganizer: string;
+  fromDate: string;
+  toDate: string;
+  totalDays: number;
+  affectedCourseCodes: string[];
+  documentUrl: string;
+  status: LeaveRequestStatus;
+  facultyReviewerUid?: string;
+  facultyReviewerName?: string;
+  facultyRemarks?: string;
+  approvedByUid?: string;
+  approvedByName?: string;
+  approverRole?: string;
+  finalRemarks?: string;
+  reviewedAt?: string;
+  attendanceSynced?: boolean;
+  createdAt: string;
+  updatedAt?: any;
+}
+
+// Associate Dean & Student Welfare (Club Events, Budget Proposals & Venue Booking)
+export type WelfareEventCategory =
+  | 'technical_fest'
+  | 'cultural_event'
+  | 'workshop_seminar'
+  | 'sports_meet'
+  | 'social_outreach'
+  | 'club_activity';
+
+export type CampusVenue =
+  | 'main_auditorium'
+  | 'seminar_hall_a'
+  | 'seminar_hall_b'
+  | 'open_air_theatre'
+  | 'sports_complex'
+  | 'central_lawn';
+
+export type ProposalStatus =
+  | 'submitted'
+  | 'under_review'
+  | 'approved'
+  | 'revision_requested'
+  | 'rejected';
+
+export interface WelfareEventProposal {
+  id: string;
+  proposalCode: string; // e.g. WEL-2026-4812
+  submittedByUid: string;
+  submittedByName: string;
+  usn: string;
+  departmentCode: string;
+  clubOrCouncilName: string;
+  contactPhone: string;
+  eventTitle: string;
+  category: WelfareEventCategory;
+  description: string;
+  expectedParticipants: number;
+  venue: CampusVenue;
+  eventDate: string; // YYYY-MM-DD
+  startTime: string; // HH:mm
+  endTime: string; // HH:mm
+  requestedBudgetInr: number;
+  approvedBudgetInr?: number;
+  status: ProposalStatus;
+  reviewedByUid?: string;
+  reviewedByName?: string;
+  reviewerRole?: UserRole;
+  reviewRemarks?: string;
+  reviewedAt?: string;
+  createdAt: string;
+  updatedAt?: any;
+}

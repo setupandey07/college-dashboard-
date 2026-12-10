@@ -32,6 +32,7 @@ import {
   DepartmentInfo
 } from '../../types';
 import { resolveStudentAttendance, computeAttendanceAggregate } from '../../lib/attendanceCalculations';
+import { ACADEMIC_SECTIONS, formatAcademicSectionLabel } from '../../lib/academicConstants';
 import {
   getUnifiedStudents,
   filterStudentsByDepartment,
@@ -274,17 +275,11 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({ initialTab }) => {
     );
   }, [allEligibleStudents, currentRole, userDeptCode, selectedDeptCode]);
 
-  // Available sections dynamically derived from real department sections & student placements
-  const availableSections = useMemo(() => {
-    const secSet = new Set<string>();
-    departmentSections.forEach(s => {
-      if (s.sectionName) secSet.add(s.sectionName);
-    });
-    departmentStudents.forEach(st => {
-      if (st.section) secSet.add(st.section);
-    });
-    return Array.from(secSet).sort();
-  }, [departmentSections, departmentStudents]);
+  // Sections restricted strictly to Section A and Section B
+  const availableSections = useMemo(
+    () => ACADEMIC_SECTIONS.map(formatAcademicSectionLabel),
+    []
+  );
 
   // Academic year boundary helper
   const matchesAcademicYear = (dateStr?: string, yearFilter?: string): boolean => {
@@ -2534,6 +2529,8 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({ initialTab }) => {
                   <img
                     src={inspectingSession.classPhotoUrl}
                     alt="Class attendance evidence"
+                    loading="lazy"
+                    decoding="async"
                     className="w-full h-40 object-cover rounded-xl border border-slate-200"
                   />
                 </div>

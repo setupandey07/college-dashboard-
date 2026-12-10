@@ -1,4 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useDeferredValue, useMemo } from 'react';
+import { matchesSearchTokens, SearchSeedProps } from '../../lib/globalSearch';
+import { ModuleSearchInput } from '../common/ModuleSearchInput';
+import { SearchEmptyState } from '../common/SearchEmptyState';
 import {
   MessageSquareWarning,
   Plus,
@@ -20,13 +23,23 @@ import { useAuth } from '../../context/AuthContext';
 import { AcademicQuery, UserRole } from '../../types';
 import { filterQueriesForUser, canUserAccessQuery } from '../../lib/queryPrivacy';
 
-export const QueriesModule: React.FC = () => {
+export const QueriesModule: React.FC<SearchSeedProps> = ({
+  initialSearchQuery,
+  searchSeedKey
+}) => {
   const { currentUser, currentRole } = useAuth();
   const { queries, submitQuery, replyToQuery, updateQueryStatus, deleteQuery, purgeAllDemoData, users, departments } = useAcademicData();
 
   const [filterCategory, setFilterCategory] = useState<string>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
-  const [search, setSearch] = useState<string>('');
+  const [search, setSearch] = useState<string>(initialSearchQuery || '');
+  const deferredSearch = useDeferredValue(search);
+
+  useEffect(() => {
+    if (initialSearchQuery && searchSeedKey) {
+      setSearch(initialSearchQuery);
+    }
+  }, [initialSearchQuery, searchSeedKey]);
   const [replyText, setReplyText] = useState<string>('');
   const [isSubmitModalOpen, setIsSubmitModalOpen] = useState(false);
   const [notification, setNotification] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -90,18 +103,21 @@ export const QueriesModule: React.FC = () => {
     setTimeout(() => setNotification(null), 4000);
   };
 
-  const filteredQueries = authorizedQueries.filter(q => {
-    const matchesCat = filterCategory === 'all' || q.category === filterCategory;
-    const matchesStatus = filterStatus === 'all' || q.status === filterStatus;
-    const matchesSearch =
-      q.title.toLowerCase().includes(search.toLowerCase()) ||
-      q.ticketId.toLowerCase().includes(search.toLowerCase()) ||
-      q.studentName.toLowerCase().includes(search.toLowerCase()) ||
-      (q.department && q.department.toLowerCase().includes(search.toLowerCase())) ||
-      (q.recipientDepartment && q.recipientDepartment.toLowerCase().includes(search.toLowerCase())) ||
-      (q.recipientName && q.recipientName.toLowerCase().includes(search.toLowerCase()));
-    return matchesCat && matchesStatus && matchesSearch;
-  });
+  const filteredQueries = useMemo(() => {
+    return authorizedQueries.filter(q => {
+      const matchesCat = filterCategory === 'all' || q.category === filterCategory;
+      const matchesStatus = filterStatus === 'all' || q.status === filterStatus;
+      if (!matchesCat || !matchesStatus) return false;
+      return matchesSearchTokens(deferredSearch, [
+        q.title,
+        q.ticketId,
+        q.studentName,
+        q.department,
+        q.recipientDepartment,
+        q.recipientName
+      ]);
+    });
+  }, [authorizedQueries, filterCategory, filterStatus, deferredSearch]);
 
   const selectedQuery = authorizedQueries.find(q => q.id === selectedQueryId) || filteredQueries[0] || null;
 
@@ -218,13 +234,13 @@ export const QueriesModule: React.FC = () => {
   const [deletingQueryId, setDeletingQueryId] = useState<string | null>(null);
 
   const handleDeleteQuery = async (queryId: string) => {
+    setDeletingQueryId(null);
+    if (selectedQueryId === queryId) {
+      const remaining = authorizedQueries.filter(q => q.id !== queryId);
+      setSelectedQueryId(remaining[0]?.id || null);
+    }
     try {
       await deleteQuery(queryId);
-      setDeletingQueryId(null);
-      if (selectedQueryId === queryId) {
-        const remaining = authorizedQueries.filter(q => q.id !== queryId);
-        setSelectedQueryId(remaining[0]?.id || null);
-      }
       showNotification('success', 'Inquiry ticket deleted from database.');
     } catch (err) {
       showNotification('error', 'Failed to delete inquiry ticket.');
@@ -327,16 +343,12 @@ export const QueriesModule: React.FC = () => {
 
         {/* Filters and Search Bar */}
         <div className="mt-4 pt-4 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
-          <div className="relative w-full sm:w-72">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              placeholder="Search by ticket ID, title, or recipient..."
-              value={search}
-              onChange={e => setSearch(e.target.value)}
-              className="w-full pl-8 pr-3 py-1.5 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] text-slate-800 text-xs focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#4F46E5]"
-            />
-          </div>
+          <ModuleSearchInput
+            value={search}
+            onChange={setSearch}
+            placeholder="Search by ticket ID, title, or recipient..."
+            className="w-full sm:w-72"
+          />
 
           <div className="flex items-center gap-2 w-full sm:w-auto overflow-x-auto">
             <select
@@ -399,8 +411,16 @@ export const QueriesModule: React.FC = () => {
 
             <div className="divide-y divide-slate-100 overflow-y-auto flex-1">
               {filteredQueries.length === 0 ? (
-                <div className="p-6 text-center text-slate-400 text-xs">
-                  No tickets match selected filters.
+                <div className="p-4">
+                  <SearchEmptyState
+                    query={search}
+                    onClear={() => {
+                      setSearch('');
+                      setFilterCategory('all');
+                      setFilterStatus('all');
+                    }}
+                    contextLabel="tickets"
+                  />
                 </div>
               ) : (
                 filteredQueries.map(q => {

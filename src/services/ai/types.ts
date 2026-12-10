@@ -126,10 +126,13 @@ export interface AiQuickAction {
   color: string;
 }
 
+export type AiResponseSource = 'live_gemini' | 'verified_analytics' | 'offline_fallback';
+
 export interface AiIntelligenceResponse {
   text: string;
   intent: AcademicAiIntent;
   suggestedFollowUps: string[];
   calculatedMetrics?: Record<string, any>;
   hasRealData: boolean;
+  responseSource?: AiResponseSource;
 }

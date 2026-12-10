@@ -20,6 +20,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useAcademicData } from '../../context/AcademicDataContext';
 import { Subject, FacultyTeachingAssignment, SectionFacultyAssignment } from '../../types';
 import { getDerivedAcademicYear, normalizeSectionCode } from '../../lib/subjectSync';
+import { ACADEMIC_SECTIONS, AcademicSectionLabel, formatAcademicSectionLabel } from '../../lib/academicConstants';
 
 interface FacultySubjectSelectionModalProps {
   isOpen: boolean;
@@ -34,7 +35,7 @@ interface EditableAssignment {
   subjectName: string;
   semester: number;
   academicYear: string;
-  section: 'Section A' | 'Section B';
+  section: AcademicSectionLabel;
   isPreAssigned?: boolean;
 }
 
@@ -501,8 +502,9 @@ export const FacultySubjectSelectionModal: React.FC<FacultySubjectSelectionModal
                   onChange={e => setNewSectionMode(e.target.value as any)}
                   className="w-full p-2.5 rounded-lg border border-[#CBD5E1] bg-white text-slate-900 font-semibold text-xs focus:outline-none focus:ring-2 focus:ring-[#1B8B67]"
                 >
-                  <option value="A">Section A</option>
-                  <option value="B">Section B</option>
+                  {ACADEMIC_SECTIONS.map(sec => (
+                    <option key={sec} value={sec}>{formatAcademicSectionLabel(sec)}</option>
+                  ))}
                   <option value="BOTH">Both Sections (A & B)</option>
                 </select>
               </div>

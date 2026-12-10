@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   GoogleAuthProvider,
   signInWithPopup,
@@ -9,10 +9,12 @@ import {
   onAuthStateChanged,
   User as FirebaseUser
 } from 'firebase/auth';
-import { auth, db, testConnection } from '../lib/firebase';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { auth, db, sanitizeForFirestore, testConnection } from '../lib/firebase';
+import { doc, onSnapshot, setDoc, serverTimestamp } from 'firebase/firestore';
 import { UserProfile, UserRole } from '../types';
 import {
+  fetchUserDocWithRetry,
+  getUserByExactEmailStrict,
   getUserByExactEmail,
   getUserById,
   createOrUpdateAdminProfile,
@@ -22,6 +24,7 @@ import {
 } from '../services/firestore';
 import {
   getStudentByExactEmail,
+  getStudentByExactEmailStrict,
   createOrUpdateStudentProfile,
   updateStudentProfile
 } from '../services/firestore/students';
@@ -32,6 +35,17 @@ import {
   isAuthorizedDevAdminIdentity
 } from '../lib/authHelpers';
 import { validatePhoneNumber } from '../lib/phoneValidation';
+import {
+  clearProfileCompletedBackupFlag,
+  evaluateStudentProfileCompletion,
+  readProfileCompletedBackupFlag,
+  writeProfileCompletedBackupFlag
+} from '../lib/profileCompletion';
+import {
+  isAdminSimulationAllowed,
+  normalizeValidUserRole,
+  resolveEffectiveRole
+} from '../lib/roleResolution';
 
 export type AuthState =
   | 'INITIAL_LOADING'
@@ -69,6 +83,7 @@ interface AuthContextType {
   firebaseUser: FirebaseUser | null;
   currentUser: UserProfile;
   actualRole: UserRole | null;
+  effectiveRole: UserRole | null;
   currentRole: UserRole;
   isSimulatingRole: boolean;
   isDevRoleSwitcherActive: boolean;
@@ -103,16 +118,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   // Authoritative database role
   const [actualRole, setActualRole] = useState<UserRole | null>(null);
-  // Active role view (can only differ from actualRole if actualRole === 'admin')
-  const [currentRole, setCurrentRoleState] = useState<UserRole>('admin');
+  // Optional Admin-only preview role simulation (strictly ignored when actualRole !== 'admin')
+  const [simulatedRole, setSimulatedRole] = useState<UserRole | null>(null);
 
-  // Authoritative Admin Profile cache so switching to other roles never loses admin identity
+  // Authoritative Admin Profile cache for Admin preview restoration
   const originalAdminProfileRef = useRef<UserProfile | null>(null);
+  // Sequence and UID guards against concurrent auth state races
+  const activeAuthSeqRef = useRef<number>(0);
+  const lastResolvedUidRef = useRef<string | null>(null);
 
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
 
-  // Session storage key for session restore on refresh
+  // Session storage keys
   const SESSION_STORAGE_KEY = 'academiccore_session_identity';
+  const SIMULATION_STORAGE_KEYS = ['academiccore_simulated_role', 'simulatedRole'];
+
+  const clearSimulationStorage = useCallback(() => {
+    for (const key of SIMULATION_STORAGE_KEYS) {
+      try {
+        localStorage.removeItem(key);
+      } catch (_) {}
+      try {
+        sessionStorage.removeItem(key);
+      } catch (_) {}
+    }
+  }, []);
+
+  // Strict fail-closed derivation: non-admins ALWAYS resolve to actualRole (never 'admin')
+  const effectiveRole = resolveEffectiveRole(actualRole, simulatedRole);
+  const currentRole: UserRole = effectiveRole || 'student';
 
   // Real-time listener for current user's authoritative profile record
   useEffect(() => {
@@ -120,7 +154,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
-    const targetDocId = currentUser?.id || firebaseUser.uid;
+    const targetDocId = firebaseUser.uid || currentUser?.id;
     if (!targetDocId) return;
 
     let unsub: (() => void) | null = null;
@@ -130,8 +164,43 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         userRef,
         (snap) => {
           if (snap.exists()) {
-            const data = snap.data();
-            setCurrentUser((prev) => (prev ? { ...prev, ...data } : (data as UserProfile)));
+            const data = snap.data() as Record<string, any>;
+            setCurrentUser((prev) => {
+              const base = (prev ? { ...prev, ...data } : { id: snap.id, ...data }) as UserProfile;
+              const enforcedRole: UserRole =
+                actualRole === 'student' || isExactNitAndhraStudentDomain(base.email || '')
+                  ? 'student'
+                  : actualRole || normalizeValidUserRole(base.role) || 'student';
+              const safeBase = { ...base, role: enforcedRole };
+              if (safeBase.role === 'student') {
+                const evalRes = evaluateStudentProfileCompletion(safeBase as any, {
+                  localBackupCompleted: readProfileCompletedBackupFlag(targetDocId)
+                });
+                return {
+                  ...safeBase,
+                  id: targetDocId,
+                  role: 'student',
+                  departmentCode: evalRes.normalized.departmentCode,
+                  department: evalRes.normalized.department,
+                  semester: evalRes.normalized.semester,
+                  section: evalRes.normalized.section,
+                  phone: evalRes.normalized.phone,
+                  isProfileComplete: evalRes.isComplete,
+                  profileCompleted: evalRes.isComplete
+                };
+              }
+              const completeFlag = Boolean(
+                data.profileCompleted === true ||
+                data.isProfileComplete === true ||
+                prev?.isProfileComplete === true
+              );
+              return {
+                ...safeBase,
+                id: targetDocId,
+                isProfileComplete: completeFlag,
+                profileCompleted: completeFlag
+              };
+            });
           }
         },
         (err) => {
@@ -149,7 +218,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } catch (_) {}
       }
     };
-  }, [authState, firebaseUser?.uid]);
+  }, [authState, firebaseUser?.uid, actualRole]);
 
   /**
    * Core Identity Verification and Role Resolution Pipeline
@@ -161,13 +230,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       displayName?: string;
       photoURL?: string;
     }) => {
+      const authAttemptSeq = ++activeAuthSeqRef.current;
       setAuthState('VERIFYING_PROFILE');
       setAuthError(null);
 
       const normEmail = normalizeEmail(credentials.email);
       const normUid = credentials.uid || '';
+      const identityKey = normUid || normEmail;
+
+      // Reset any prior session/simulation state whenever switching accounts or re-verifying
+      if (lastResolvedUidRef.current !== identityKey) {
+        lastResolvedUidRef.current = identityKey || null;
+        originalAdminProfileRef.current = null;
+        setSimulatedRole(null);
+        setActualRole(null);
+        setCurrentUser(null);
+        clearSimulationStorage();
+      }
 
       if (!normEmail && !normUid) {
+        if (activeAuthSeqRef.current !== authAttemptSeq) return;
+        originalAdminProfileRef.current = null;
+        setSimulatedRole(null);
+        setActualRole(null);
+        setCurrentUser(null);
         setAuthError({
           title: 'Authentication Failed',
           message: 'Unable to retrieve verified account credentials from Google.',
@@ -181,13 +267,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         // -------------------------------------------------------------
         // STEP 1: Check Authorized Development Admin (Non-Student)
         // -------------------------------------------------------------
-        if (isAuthorizedDevAdminIdentity(normEmail, normUid) && !isExactNitAndhraStudentDomain(normEmail)) {
+        if (isAuthorizedDevAdminIdentity(normEmail, normUid) && !isAttemptedStudentDomain(normEmail)) {
           const adminProfile = await createOrUpdateAdminProfile(
             normUid || 'u-admin-1',
             normEmail || 'pkr02042006@gmail.com',
             credentials.displayName,
             credentials.photoURL
           );
+
+          if (activeAuthSeqRef.current !== authAttemptSeq) return;
 
           // Admin profile is always marked complete
           adminProfile.isProfileComplete = true;
@@ -205,8 +293,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             );
           } catch (_) {}
 
+          setSimulatedRole(null);
           setActualRole('admin');
-          setCurrentRoleState('admin');
           originalAdminProfileRef.current = adminProfile;
           setCurrentUser(adminProfile);
           setAuthState('AUTHORIZED');
@@ -230,31 +318,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             return;
           }
 
-          // Exact domain valid (@student.nitandhra.ac.in). Now verify database record.
-          let [existingUser, studentRecord] = await Promise.all([
-            getUserByExactEmail(normEmail),
-            getStudentByExactEmail(normEmail)
+          // Exact domain valid (@student.nitandhra.ac.in). Fetch users/{uid} with retry first.
+          const [uidUserFetch, studentRecord] = await Promise.all([
+            normUid ? fetchUserDocWithRetry(normUid) : Promise.resolve({ exists: false, id: '', data: null }),
+            getStudentByExactEmailStrict(normEmail, normUid)
           ]);
 
+          let existingUser: (UserProfile & Record<string, any>) | null = uidUserFetch.data;
+          if (!uidUserFetch.exists) {
+            existingUser = await getUserByExactEmailStrict(normEmail);
+          }
+
           // Automatic Student Provisioning:
-          // Verified official institutional student account! If not yet in database,
-          // auto-provision their academic record with isProfileComplete = false.
+          // ONLY provision when users/{uid} genuinely does NOT exist AND no email/student record exists.
           let isNewlyProvisioned = false;
-          if (!existingUser && !studentRecord) {
-            try {
-              isNewlyProvisioned = true;
-              const provisioned = await createOrUpdateStudentProfile(
-                normUid || `stu-${normEmail.split('@')[0]}`,
-                normEmail,
-                credentials.displayName,
-                credentials.photoURL,
-                false // isProfileComplete: false
-              );
-              existingUser = provisioned.user;
-              studentRecord = provisioned.student;
-            } catch (provErr) {
-              console.warn('Auto student provisioning warning:', provErr);
-            }
+          if (!uidUserFetch.exists && !existingUser && !studentRecord) {
+            isNewlyProvisioned = true;
+            const provisioned = await createOrUpdateStudentProfile(
+              normUid || `stu-${normEmail.split('@')[0]}`,
+              normEmail,
+              credentials.displayName,
+              credentials.photoURL,
+              false // isProfileComplete: false
+            );
+            existingUser = provisioned.user;
           }
 
           // Check if disabled
@@ -270,36 +357,57 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             return;
           }
 
-          // Construct verified student profile
+          const canonicalUid = normUid || existingUser?.id || studentRecord?.userId || studentRecord?.id || `stu-${normEmail.split('@')[0]}`;
+          const localBackupCompleted = readProfileCompletedBackupFlag(canonicalUid);
+          const completionEval = evaluateStudentProfileCompletion(existingUser as any, {
+            fallbackStudent: studentRecord as any,
+            localBackupCompleted,
+            isNewlyProvisioned
+          });
+
           const emailPrefix = normEmail.split('@')[0] || 'student';
-          const rollNum = studentRecord?.rollNumber || studentRecord?.registrationNumber || emailPrefix.toUpperCase();
+          const rollNum = studentRecord?.rollNumber || studentRecord?.registrationNumber || existingUser?.regId || emailPrefix.toUpperCase();
+          const deptCode = completionEval.normalized.departmentCode;
+          const deptName = completionEval.normalized.department;
+          const sem = completionEval.normalized.semester;
+          const sec = completionEval.normalized.section;
+          const resolvedPhone = completionEval.normalized.phone;
 
-          const rawDeptCode = existingUser?.departmentCode || studentRecord?.departmentId?.toUpperCase() || '';
-          const hasAssignedDept = Boolean(rawDeptCode && rawDeptCode !== 'UNASSIGNED' && rawDeptCode !== 'unassigned');
-          const deptCode = hasAssignedDept ? rawDeptCode : 'UNASSIGNED';
-          const deptName = hasAssignedDept ? (existingUser?.department || studentRecord?.departmentName || 'Department') : 'Unassigned Department';
-          const sem = Number(existingUser?.semester || studentRecord?.semester || 0);
-          const sec = existingUser?.section || studentRecord?.section || '';
-
+          const hasAssignedDept = Boolean(deptCode && deptCode !== 'UNASSIGNED');
           const hasAcademicPlacement = hasAssignedDept && sem > 0 && Boolean(sec);
+          const isProfileComplete = completionEval.isComplete;
 
-          const hasRequiredFields =
-            Boolean(existingUser?.phone) &&
-            Boolean(existingUser?.address) &&
-            Boolean(existingUser?.parentName || existingUser?.guardianName) &&
-            Boolean(existingUser?.dateOfBirth);
-
-          const isProfileComplete = isNewlyProvisioned ? false : Boolean(existingUser?.isProfileComplete && hasAcademicPlacement && hasRequiredFields);
+          // Backfill `{ profileCompleted: true }` cleanly if core academic fields already exist on doc
+          if (completionEval.shouldPersistFlag && canonicalUid) {
+            try {
+              await setDoc(
+                doc(db, 'users', canonicalUid),
+                sanitizeForFirestore({
+                  departmentCode: deptCode,
+                  department: deptName,
+                  semester: sem,
+                  section: sec,
+                  phone: resolvedPhone,
+                  profileCompleted: true,
+                  isProfileComplete: true,
+                  updatedAt: serverTimestamp()
+                }),
+                { merge: true }
+              );
+            } catch (backfillErr) {
+              console.warn('[AuthContext] Automatic profileCompleted backfill notice:', backfillErr);
+            }
+          }
 
           const resolvedStudentProfile: UserProfile = {
             ...(existingUser || {}),
-            id: studentRecord?.userId || studentRecord?.id || existingUser?.id || normUid || `stu-${emailPrefix}`,
+            id: canonicalUid,
             name: studentRecord?.name || existingUser?.name || credentials.displayName || `NIT Andhra Student (${rollNum})`,
             email: normEmail,
             role: 'student',
             department: deptName,
             departmentCode: deptCode,
-            phone: existingUser?.phone || '',
+            phone: resolvedPhone,
             dateOfBirth: existingUser?.dateOfBirth || '',
             address: existingUser?.address || '',
             parentName: existingUser?.parentName || existingUser?.guardianName || '',
@@ -314,11 +422,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             joiningYear: String(studentRecord?.admissionYear || existingUser?.joiningYear || new Date().getFullYear()),
             status: 'active',
             isProfileComplete: Boolean(isProfileComplete),
+            profileCompleted: Boolean(isProfileComplete),
             avatar:
               credentials.photoURL ||
               existingUser?.avatar ||
               'https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?w=150&auto=format&fit=crop&q=80'
           };
+
+          // Ensure legacy email-only student profile is also linked to users/{uid} when missing
+          if (!uidUserFetch.exists && existingUser && normUid && existingUser.id !== normUid) {
+            try {
+              await setDoc(
+                doc(db, 'users', normUid),
+                sanitizeForFirestore({
+                  ...resolvedStudentProfile,
+                  id: normUid,
+                  uid: normUid,
+                  updatedAt: serverTimestamp()
+                }),
+                { merge: true }
+              );
+            } catch (_) {}
+          }
+
+          if (isProfileComplete) {
+            writeProfileCompletedBackupFlag(canonicalUid, true);
+          }
 
           // Save verified session for page reload persistence
           try {
@@ -333,8 +462,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             );
           } catch (_) {}
 
+          if (activeAuthSeqRef.current !== authAttemptSeq) return;
+          originalAdminProfileRef.current = null;
+          setSimulatedRole(null);
+          clearSimulationStorage();
           setActualRole('student');
-          setCurrentRoleState('student');
           setCurrentUser(resolvedStudentProfile);
           setAuthState('AUTHORIZED');
           setAuthError(null);
@@ -342,31 +474,82 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
 
         // -------------------------------------------------------------
-        // STEP 3: Check Other Authorized Roles (HOD, Faculty, Lab Assistant)
+        // STEP 3: Check Other Authorized Roles (Associate Dean, HOD, Faculty, Lab Assistant, Caretaker, Security Guard)
         // -------------------------------------------------------------
-        let existingStaffUser = await getUserByExactEmail(normEmail);
+        const staffUidFetch = normUid
+          ? await fetchUserDocWithRetry(normUid)
+          : { exists: false, id: '', data: null };
+        let existingStaffUser = staffUidFetch.data;
+        if (!staffUidFetch.exists) {
+          existingStaffUser = await getUserByExactEmailStrict(normEmail);
+        }
 
-        // If institutional faculty domain or designated faculty email, auto-provision if not in DB
-        if (!existingStaffUser && (normEmail.includes('faculty') || normEmail.includes('prof') || normEmail.includes('lab') || normEmail.endsWith('@nitandhra.ac.in'))) {
+        // If institutional faculty domain or designated staff email, auto-provision if not in DB
+        if (!existingStaffUser && (normEmail.includes('dean') || normEmail.includes('welfare') || normEmail.includes('guard') || normEmail.includes('security') || normEmail.includes('caretaker') || normEmail.includes('faculty') || normEmail.includes('prof') || normEmail.includes('lab') || normEmail.endsWith('@nitandhra.ac.in'))) {
           const emailParts = normEmail.split('@')[0];
-          const isLabAssistant = normEmail.includes('lab') || normEmail.includes('technician') || normEmail.includes('assistant');
-          const isHod = normEmail.includes('hod');
-          const determinedRole: UserRole = isLabAssistant ? 'lab_assistant' : isHod ? 'hod' : 'faculty';
-          const facEmpId = `${isLabAssistant ? 'LAB' : 'FAC'}-${emailParts.slice(-4).toUpperCase()}`;
+          const isSecurityGuardEmail = normEmail.includes('guard') || normEmail.includes('security');
+          const isCaretakerEmail = !isSecurityGuardEmail && normEmail.includes('caretaker');
+          const isAssociateDeanEmail = !isSecurityGuardEmail && !isCaretakerEmail && (normEmail.includes('dean') || normEmail.includes('welfare'));
+          const isLabAssistant = !isSecurityGuardEmail && !isCaretakerEmail && !isAssociateDeanEmail && (normEmail.includes('lab') || normEmail.includes('technician') || normEmail.includes('assistant'));
+          const isHod = !isSecurityGuardEmail && !isCaretakerEmail && !isAssociateDeanEmail && normEmail.includes('hod');
+          const determinedRole: UserRole = isSecurityGuardEmail
+            ? 'security_guard'
+            : isCaretakerEmail
+            ? 'caretaker'
+            : isAssociateDeanEmail
+            ? 'associate_dean'
+            : isLabAssistant
+            ? 'lab_assistant'
+            : isHod
+            ? 'hod'
+            : 'faculty';
+          const facEmpId = `${isSecurityGuardEmail ? 'SEC' : isCaretakerEmail ? 'CTK' : isAssociateDeanEmail ? 'DEAN' : isLabAssistant ? 'LAB' : 'FAC'}-${emailParts.slice(-4).toUpperCase()}`;
           const newStaff: UserProfile = {
             id: normUid || `staff-${emailParts}`,
-            name: credentials.displayName || (isLabAssistant ? `Lab Asst. ${emailParts}` : `Prof. ${emailParts}`),
+            name:
+              credentials.displayName ||
+              (isSecurityGuardEmail
+                ? `Security ${emailParts}`
+                : isCaretakerEmail
+                ? `Caretaker ${emailParts}`
+                : isAssociateDeanEmail
+                ? `Assoc. Dean ${emailParts}`
+                : isLabAssistant
+                ? `Lab Asst. ${emailParts}`
+                : `Prof. ${emailParts}`),
             email: normEmail,
             role: determinedRole,
-            department: 'Unassigned Department',
-            departmentCode: 'UNASSIGNED',
+            department: isSecurityGuardEmail
+              ? 'Campus Security'
+              : isCaretakerEmail
+              ? 'Hostel Affairs'
+              : isAssociateDeanEmail
+              ? 'Student Welfare'
+              : 'Unassigned Department',
+            departmentCode: isSecurityGuardEmail
+              ? 'SECURITY'
+              : isCaretakerEmail
+              ? 'HOSTEL'
+              : isAssociateDeanEmail
+              ? 'WELFARE'
+              : 'UNASSIGNED',
             regId: facEmpId,
-            designation: isLabAssistant ? 'Technical Lab Assistant' : isHod ? 'Head of Department' : 'Faculty Member',
+            designation: isSecurityGuardEmail
+              ? 'Main Gate Security Guard'
+              : isCaretakerEmail
+              ? 'Hostel Caretaker'
+              : isAssociateDeanEmail
+              ? 'Associate Dean (Student Welfare)'
+              : isLabAssistant
+              ? 'Technical Lab Assistant'
+              : isHod
+              ? 'Head of Department'
+              : 'Faculty Member',
             phone: '',
             joiningYear: String(new Date().getFullYear()),
             status: 'active',
             isProfileComplete: false,
-            hasCompletedSubjectOnboarding: false,
+            hasCompletedSubjectOnboarding: isCaretakerEmail || isSecurityGuardEmail || isAssociateDeanEmail,
             assignedSubjectIds: [],
             assignedSubjectNames: [],
             avatar: credentials.photoURL || ''
@@ -400,6 +583,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
           }
           const hasStaffDept = Boolean(staffDeptCode && staffDeptCode !== 'UNASSIGNED');
+          const isCaretakerUser = existingStaffUser.role === 'caretaker';
+          const isSecurityGuardUser = existingStaffUser.role === 'security_guard';
+          const isAssociateDeanUser = existingStaffUser.role === 'associate_dean';
           const isFacultyOrLab = existingStaffUser.role === 'faculty' || existingStaffUser.role === 'lab_assistant';
           const isHod = existingStaffUser.role === 'hod';
 
@@ -407,7 +593,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             ? Boolean(existingStaffUser.hasCompletedSubjectOnboarding)
             : true;
 
-          const hasStaffRequiredFields = isHod
+          const hasStaffRequiredFields = (isCaretakerUser || isSecurityGuardUser || isAssociateDeanUser)
+            ? Boolean(existingStaffUser.phone)
+            : isHod
             ? hasStaffDept
             : (
                 hasStaffDept &&
@@ -418,7 +606,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               );
 
           const isStaffProfileComplete = Boolean(
-            (existingStaffUser.isProfileComplete || (isHod && hasStaffDept)) &&
+            (
+              existingStaffUser.profileCompleted === true ||
+              existingStaffUser.isProfileComplete ||
+              (isHod && hasStaffDept) ||
+              ((isCaretakerUser || isSecurityGuardUser || isAssociateDeanUser) && Boolean(existingStaffUser.phone))
+            ) &&
             hasStaffRequiredFields &&
             hasSubjectOnboarding
           );
@@ -428,17 +621,46 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
           const staffProfileWithStatus: UserProfile = {
             ...existingStaffUser,
-            department: hasStaffDept
+            department: isSecurityGuardUser
+              ? (existingStaffUser.department && existingStaffUser.department !== 'Unassigned Department'
+                  ? existingStaffUser.department
+                  : 'Campus Security')
+              : isCaretakerUser
+              ? (existingStaffUser.department && existingStaffUser.department !== 'Unassigned Department'
+                  ? existingStaffUser.department
+                  : 'Hostel Affairs')
+              : isAssociateDeanUser
+              ? (existingStaffUser.department && existingStaffUser.department !== 'Unassigned Department'
+                  ? existingStaffUser.department
+                  : 'Student Welfare')
+              : hasStaffDept
               ? (existingStaffUser.department && existingStaffUser.department !== 'Unassigned Department'
                   ? existingStaffUser.department
                   : (staffDeptCode === 'EEE' ? 'Electrical & Electronics Engineering' : `${staffDeptCode} Department`))
               : 'Unassigned Department',
-            departmentCode: hasStaffDept ? staffDeptCode : 'UNASSIGNED',
+            departmentCode: isSecurityGuardUser
+              ? (existingStaffUser.departmentCode && existingStaffUser.departmentCode !== 'UNASSIGNED'
+                  ? existingStaffUser.departmentCode
+                  : 'SECURITY')
+              : isCaretakerUser
+              ? (existingStaffUser.departmentCode && existingStaffUser.departmentCode !== 'UNASSIGNED'
+                  ? existingStaffUser.departmentCode
+                  : 'HOSTEL')
+              : isAssociateDeanUser
+              ? (existingStaffUser.departmentCode && existingStaffUser.departmentCode !== 'UNASSIGNED'
+                  ? existingStaffUser.departmentCode
+                  : 'WELFARE')
+              : hasStaffDept ? staffDeptCode : 'UNASSIGNED',
             assignedSubjectIds: rawAssigned,
             assignedSubjectNames: rawAssignedNames,
             hasCompletedSubjectOnboarding: hasSubjectOnboarding,
-            isProfileComplete: Boolean(isStaffProfileComplete)
+            isProfileComplete: Boolean(isStaffProfileComplete),
+            profileCompleted: Boolean(isStaffProfileComplete)
           };
+
+          if (isStaffProfileComplete && staffProfileWithStatus.id) {
+            writeProfileCompletedBackupFlag(staffProfileWithStatus.id, true);
+          }
 
           // Save verified session for page reload persistence
           try {
@@ -453,12 +675,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             );
           } catch (_) {}
 
-          setActualRole(staffProfileWithStatus.role);
-          setCurrentRoleState(staffProfileWithStatus.role);
-          if (staffProfileWithStatus.role === 'admin') {
-            originalAdminProfileRef.current = staffProfileWithStatus;
+          if (activeAuthSeqRef.current !== authAttemptSeq) return;
+          const verifiedStaffRole = normalizeValidUserRole(staffProfileWithStatus.role);
+          if (!verifiedStaffRole) {
+            originalAdminProfileRef.current = null;
+            setSimulatedRole(null);
+            setActualRole(null);
+            setCurrentUser(null);
+            setAuthError({
+              title: 'Invalid Account Role',
+              message: 'Your institutional role could not be verified. Please contact the administrator.',
+              code: 'UNAUTHORIZED_ACCOUNT',
+              email: normEmail
+            });
+            setAuthState('ACCESS_DENIED');
+            return;
           }
-          setCurrentUser(staffProfileWithStatus);
+
+          clearSimulationStorage();
+          setSimulatedRole(null);
+          setActualRole(verifiedStaffRole);
+          if (verifiedStaffRole === 'admin') {
+            originalAdminProfileRef.current = { ...staffProfileWithStatus, role: 'admin' };
+          } else {
+            originalAdminProfileRef.current = null;
+          }
+          setCurrentUser({ ...staffProfileWithStatus, role: verifiedStaffRole });
           setAuthState('AUTHORIZED');
           setAuthError(null);
           return;
@@ -485,7 +727,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setAuthState('ACCESS_DENIED');
       }
     },
-    []
+    [clearSimulationStorage]
   );
 
   // Listen to Firebase Auth state on mount and session restore across refresh
@@ -496,6 +738,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!isMounted) return;
 
       if (user) {
+        if (lastResolvedUidRef.current && lastResolvedUidRef.current !== user.uid) {
+          originalAdminProfileRef.current = null;
+          setSimulatedRole(null);
+          setActualRole(null);
+          setCurrentUser(null);
+          clearSimulationStorage();
+        }
         setFirebaseUser(user);
         await verifyIdentityAndResolveProfile({
           email: user.email || '',
@@ -504,14 +753,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           photoURL: user.photoURL || ''
         });
       } else {
-        // Session restore on browser refresh (Requirement #12)
+        // Session restore on browser refresh (dev quick-launch only when no Firebase user is signed in)
         let savedSession: any = null;
         try {
           const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
           if (raw) savedSession = JSON.parse(raw);
         } catch (_) {}
 
-        if (savedSession && (savedSession.email || savedSession.uid)) {
+        if (import.meta.env.DEV && savedSession && (savedSession.email || savedSession.uid)) {
           // Re-fetch profile from database to ensure fresh authoritative permissions
           await verifyIdentityAndResolveProfile({
             email: savedSession.email || '',
@@ -520,6 +769,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             photoURL: savedSession.photoURL || ''
           });
         } else {
+          try {
+            sessionStorage.removeItem(SESSION_STORAGE_KEY);
+          } catch (_) {}
+          clearSimulationStorage();
+          lastResolvedUidRef.current = null;
+          originalAdminProfileRef.current = null;
+          setSimulatedRole(null);
           setFirebaseUser(null);
           setCurrentUser(null);
           setActualRole(null);
@@ -532,12 +788,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       isMounted = false;
       unsubscribe();
     };
-  }, [verifyIdentityAndResolveProfile]);
+  }, [verifyIdentityAndResolveProfile, clearSimulationStorage]);
 
   /**
    * Google Sign-In with Popup and Diagnostic Error Handling
    */
-  const signInWithGoogle = async () => {
+  const signInWithGoogle = useCallback(async () => {
     setAuthState('SIGNING_IN');
     setAuthError(null);
     try {
@@ -590,12 +846,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
       setAuthState('ACCESS_DENIED');
     }
-  };
+  }, [verifyIdentityAndResolveProfile]);
 
   /**
    * Institutional Email & Password Sign-In
    */
-  const signInWithEmail = async (email: string, password: string) => {
+  const signInWithEmail = useCallback(async (email: string, password: string) => {
     const normEmail = normalizeEmail(email);
     if (!normEmail || !password) {
       setAuthError({
@@ -674,12 +930,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
       setAuthState('ACCESS_DENIED');
     }
-  };
+  }, [verifyIdentityAndResolveProfile]);
 
   /**
    * Institutional Email & Password Sign-Up
    */
-  const signUpWithEmail = async (details: {
+  const signUpWithEmail = useCallback(async (details: {
     email: string;
     password: string;
     name: string;
@@ -789,23 +1045,58 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } catch (_) {}
       } else {
         const emailParts = normEmail.split('@')[0];
+        const isSecurityGuard = details.role === 'security_guard';
+        const isCaretaker = details.role === 'caretaker';
+        const isAssociateDean = details.role === 'associate_dean';
         const isLab = details.role === 'lab_assistant';
         const isHod = details.role === 'hod';
-        const prefix = isLab ? 'LAB' : isHod ? 'HOD' : 'FAC';
+        const prefix = isSecurityGuard
+          ? 'SEC'
+          : isCaretaker
+          ? 'CTK'
+          : isAssociateDean
+          ? 'DEAN'
+          : isLab
+          ? 'LAB'
+          : isHod
+          ? 'HOD'
+          : 'FAC';
         const staffProfile: UserProfile = {
           id: createdFirebaseUser.uid,
           name: trimmedName,
           email: normEmail,
           role: details.role,
-          department: 'Unassigned Department',
-          departmentCode: 'UNASSIGNED',
+          department: isSecurityGuard
+            ? 'Campus Security'
+            : isCaretaker
+            ? 'Hostel Affairs'
+            : isAssociateDean
+            ? 'Student Welfare'
+            : 'Unassigned Department',
+          departmentCode: isSecurityGuard
+            ? 'SECURITY'
+            : isCaretaker
+            ? 'HOSTEL'
+            : isAssociateDean
+            ? 'WELFARE'
+            : 'UNASSIGNED',
           regId: `${prefix}-${emailParts.slice(-4).toUpperCase()}`,
-          designation: isLab ? 'Technical Lab Assistant' : isHod ? 'Head of Department' : 'Faculty Member',
+          designation: isSecurityGuard
+            ? 'Main Gate Security Guard'
+            : isCaretaker
+            ? 'Hostel Caretaker'
+            : isAssociateDean
+            ? 'Associate Dean (Student Welfare)'
+            : isLab
+            ? 'Technical Lab Assistant'
+            : isHod
+            ? 'Head of Department'
+            : 'Faculty Member',
           phone: phoneVal.normalized || details.phone,
           joiningYear: String(new Date().getFullYear()),
           status: 'active',
-          isProfileComplete: false,
-          hasCompletedSubjectOnboarding: false,
+          isProfileComplete: isCaretaker || isSecurityGuard || isAssociateDean,
+          hasCompletedSubjectOnboarding: isCaretaker || isSecurityGuard || isAssociateDean,
           assignedSubjectIds: [],
           assignedSubjectNames: [],
           avatar: createdFirebaseUser.photoURL || ''
@@ -852,23 +1143,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
       setAuthState('ACCESS_DENIED');
     }
-  };
+  }, [verifyIdentityAndResolveProfile]);
 
   /**
    * Development Testing Simulator
    */
-  const simulateIdentityVerification = async (email: string, uid?: string, displayName?: string) => {
+  const simulateIdentityVerification = useCallback(async (email: string, uid?: string, displayName?: string) => {
     await verifyIdentityAndResolveProfile({
       email,
       uid: uid || `dev-${Date.now()}`,
       displayName: displayName || email
     });
-  };
+  }, [verifyIdentityAndResolveProfile]);
 
   /**
    * Secure Logout
    */
-  const logout = async () => {
+  const logout = useCallback(async () => {
     try {
       await signOut(auth);
     } catch (e) {
@@ -877,12 +1168,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       sessionStorage.removeItem(SESSION_STORAGE_KEY);
     } catch (_) {}
+    clearSimulationStorage();
+    clearProfileCompletedBackupFlag(firebaseUser?.uid || currentUser?.id);
 
+    activeAuthSeqRef.current++;
+    lastResolvedUidRef.current = null;
     originalAdminProfileRef.current = null;
+    setSimulatedRole(null);
     setFirebaseUser(null);
     setCurrentUser(null);
     setActualRole(null);
-    setCurrentRoleState('admin');
     setAuthState('UNAUTHENTICATED');
     setAuthError(null);
 
@@ -890,22 +1185,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (typeof window !== 'undefined' && window.history.pushState) {
       window.history.pushState({}, '', '/');
     }
-  };
+  }, [clearSimulationStorage, firebaseUser?.uid, currentUser?.id]);
 
   /**
    * Return back to Admin mode seamlessly
    */
   const returnToAdmin = useCallback(() => {
-    const hasAdminAccess =
-      actualRole === 'admin' ||
-      originalAdminProfileRef.current?.role === 'admin';
-
-    if (!hasAdminAccess) {
+    if (!isAdminSimulationAllowed(actualRole)) {
       console.warn('[Security Guard] Unauthorized return to admin rejected.');
       return;
     }
 
-    setCurrentRoleState('admin');
+    setSimulatedRole(null);
     if (originalAdminProfileRef.current) {
       setCurrentUser(originalAdminProfileRef.current);
     }
@@ -917,21 +1208,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
    *
    * CRITICAL SECURITY INVARIANT:
    * "One authenticated account = one identity."
-   * Switching role changes only the testing simulation view (currentRole).
-   * It must NEVER change currentUser, select another user's account, or fabricate a persona!
+   * Switching role changes only the testing simulation view (simulatedRole).
+   * It must NEVER change currentUser, select another user's account, or promote non-admins!
    */
-  const setRole = (newRole: UserRole) => {
-    // Strictly prevent non-admins from changing simulation views
-    const hasAdminAccess =
-      actualRole === 'admin' ||
-      originalAdminProfileRef.current?.role === 'admin';
-
-    if (!hasAdminAccess) {
+  const setRole = useCallback((newRole: UserRole) => {
+    if (!isAdminSimulationAllowed(actualRole)) {
       console.warn('[Security Guard] Unauthorized role switch rejected. Only authenticated Admin can switch simulator view.');
       return;
     }
 
-    if (newRole === 'admin') {
+    const validTarget = normalizeValidUserRole(newRole);
+    if (!validTarget || validTarget === 'admin') {
       returnToAdmin();
       return;
     }
@@ -941,16 +1228,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       originalAdminProfileRef.current = currentUser;
     }
 
-    // Update simulation view state for testing only; do NOT alter currentUser!
-    setCurrentRoleState(newRole);
-  };
+    setSimulatedRole(validTarget);
+  }, [actualRole, currentUser, returnToAdmin]);
 
-  const clearAuthError = () => {
+  const clearAuthError = useCallback(() => {
     setAuthError(null);
     setAuthState('UNAUTHENTICATED');
-  };
+  }, []);
 
-  const updateCurrentUserProfile = async (updatedData: Partial<UserProfile>): Promise<void> => {
+  const updateCurrentUserProfile = useCallback(async (updatedData: Partial<UserProfile>): Promise<void> => {
     if (!currentUser) return;
 
     const isFirstTimeSetup = !currentUser.isProfileComplete;
@@ -970,7 +1256,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ...initialAllowed
       } = updatedData as any;
       allowedUpdates = initialAllowed;
-    } else if (currentUser.role === 'faculty' || currentUser.role === 'hod' || currentUser.role === 'admin' || currentUser.role === 'lab_assistant') {
+    } else if (
+      currentUser.role === 'faculty' ||
+      currentUser.role === 'hod' ||
+      currentUser.role === 'admin' ||
+      currentUser.role === 'lab_assistant' ||
+      currentUser.role === 'caretaker' ||
+      currentUser.role === 'security_guard' ||
+      currentUser.role === 'associate_dean'
+    ) {
       // Faculty / HOD / Admin / Lab Assistant: Can update their academic subject/class assignments and credentials
       // Strictly immutable: id, uid, regId, email, role, status
       const {
@@ -1048,11 +1342,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       allowedUpdates.designation = `B.Tech ${effectiveDeptCode} - Semester ${effectiveSem}`;
     }
 
-    const mergedUser = { ...currentUser, ...allowedUpdates };
+    const targetUid = firebaseUser?.uid || currentUser.id;
+    const mergedUser: UserProfile = {
+      ...currentUser,
+      ...allowedUpdates,
+      id: targetUid,
+      ...(allowedUpdates.isProfileComplete || allowedUpdates.profileCompleted
+        ? { isProfileComplete: true, profileCompleted: true }
+        : {})
+    };
+
+    const userWritePayload = sanitizeForFirestore({
+      ...allowedUpdates,
+      ...(allowedUpdates.isProfileComplete || allowedUpdates.profileCompleted
+        ? { isProfileComplete: true, profileCompleted: true }
+        : {}),
+      updatedAt: serverTimestamp()
+    });
+
+    try {
+      await setDoc(doc(db, 'users', targetUid), userWritePayload, { merge: true });
+    } catch (primaryErr) {
+      if (isFirstTimeSetup || allowedUpdates.isProfileComplete || allowedUpdates.profileCompleted) {
+        throw primaryErr;
+      }
+      await updateUserProfile(targetUid, allowedUpdates);
+    }
+
+    // Only update in-memory & backup state after Firestore write succeeds cleanly
     setCurrentUser(mergedUser);
 
-    if (originalAdminProfileRef.current && originalAdminProfileRef.current.id === currentUser.id) {
-      originalAdminProfileRef.current = { ...originalAdminProfileRef.current, ...allowedUpdates };
+    if (originalAdminProfileRef.current && originalAdminProfileRef.current.id === targetUid) {
+      originalAdminProfileRef.current = { ...originalAdminProfileRef.current, ...mergedUser };
+    }
+
+    if (mergedUser.isProfileComplete || mergedUser.profileCompleted) {
+      writeProfileCompletedBackupFlag(targetUid, true);
     }
 
     try {
@@ -1068,11 +1393,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       );
     } catch (_) {}
 
-    try {
-      await updateUserProfile(currentUser.id, allowedUpdates);
-
-      // If user is a student, also sync relevant fields to the students collection
-      if (currentUser.role === 'student') {
+    // If user is a student, sync relevant fields to students collection (best-effort)
+    if (currentUser.role === 'student') {
+      try {
         const studentUpdates: Record<string, any> = {};
         if (allowedUpdates.parentName !== undefined) studentUpdates.parentName = allowedUpdates.parentName;
         if (allowedUpdates.guardianName !== undefined) studentUpdates.parentName = allowedUpdates.guardianName;
@@ -1089,59 +1412,86 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           studentUpdates.year = Math.ceil(Number(allowedUpdates.semester) / 2);
         }
         if (allowedUpdates.section !== undefined) studentUpdates.section = allowedUpdates.section;
-        await updateStudentProfile(currentUser.id, studentUpdates);
+        if (Object.keys(studentUpdates).length > 0) {
+          await updateStudentProfile(targetUid, studentUpdates);
+        }
+      } catch (e) {
+        console.warn('Secondary student collection sync notice:', e);
       }
-    } catch (e) {
-      console.warn('Failed to sync user profile update to Firestore (proceeding with local session):', e);
-      // Local profile is already saved in memory and sessionStorage; do not block user
     }
-  };
+  }, [currentUser, firebaseUser?.uid]);
 
   // Strictly check that role switcher is ONLY permitted for authentic Admin users
-  const isDevRoleSwitcherActive =
-    actualRole === 'admin' ||
-    originalAdminProfileRef.current?.role === 'admin';
+  const isDevRoleSwitcherActive = isAdminSimulationAllowed(actualRole);
 
-  const defaultEmptyUser: UserProfile = {
-    id: firebaseUser?.uid || '',
-    name: firebaseUser?.displayName || 'Institutional Member',
-    email: firebaseUser?.email || '',
-    role: currentRole,
-    department: 'Academic Administration',
-    departmentCode: 'ADMIN',
-    regId: 'MEM-000',
-    avatar: firebaseUser?.photoURL || '',
-    phone: '',
-    joiningYear: '2026',
-    status: 'active'
-  };
+  const defaultEmptyUser: UserProfile = useMemo(
+    () => ({
+      id: firebaseUser?.uid || '',
+      name: firebaseUser?.displayName || 'Institutional Member',
+      email: firebaseUser?.email || '',
+      role: effectiveRole || 'student',
+      department: 'Academic Portal',
+      departmentCode: 'UNASSIGNED',
+      regId: 'MEM-000',
+      avatar: firebaseUser?.photoURL || '',
+      phone: '',
+      joiningYear: '2026',
+      status: 'active'
+    }),
+    [firebaseUser?.uid, firebaseUser?.displayName, firebaseUser?.email, firebaseUser?.photoURL, effectiveRole]
+  );
 
   // Indicator for role simulation / preview mode
-  const isSimulatingRole = actualRole === 'admin' && currentRole !== 'admin';
+  const isSimulatingRole = actualRole === 'admin' && effectiveRole !== null && effectiveRole !== 'admin';
+
+  const contextValue = useMemo<AuthContextType>(
+    () => ({
+      authState,
+      authError,
+      firebaseUser,
+      currentUser: currentUser || defaultEmptyUser,
+      actualRole,
+      effectiveRole,
+      currentRole,
+      isSimulatingRole,
+      isDevRoleSwitcherActive,
+      allUsers,
+      signInWithGoogle,
+      signInWithEmail,
+      signUpWithEmail,
+      logout,
+      setRole,
+      returnToAdmin,
+      clearAuthError,
+      updateCurrentUserProfile,
+      simulateIdentityVerification
+    }),
+    [
+      authState,
+      authError,
+      firebaseUser,
+      currentUser,
+      defaultEmptyUser,
+      actualRole,
+      effectiveRole,
+      currentRole,
+      isSimulatingRole,
+      isDevRoleSwitcherActive,
+      allUsers,
+      signInWithGoogle,
+      signInWithEmail,
+      signUpWithEmail,
+      logout,
+      setRole,
+      returnToAdmin,
+      clearAuthError,
+      updateCurrentUserProfile,
+      simulateIdentityVerification
+    ]
+  );
 
   return (
-    <AuthContext.Provider
-      value={{
-        authState,
-        authError,
-        firebaseUser,
-        currentUser: currentUser || defaultEmptyUser,
-        actualRole,
-        currentRole,
-        isSimulatingRole,
-        isDevRoleSwitcherActive,
-        allUsers,
-        signInWithGoogle,
-        signInWithEmail,
-        signUpWithEmail,
-        logout,
-        setRole,
-        returnToAdmin,
-        clearAuthError,
-        updateCurrentUserProfile,
-        simulateIdentityVerification
-      }}
-    >
+    <AuthContext.Provider value={contextValue}>
       {children}
     </AuthContext.Provider>
   );

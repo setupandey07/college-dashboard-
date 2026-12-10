@@ -1,3 +1,4 @@
+import { auth } from '../lib/firebase';
 import { SyllabusTopic, SyllabusUnit } from '../types';
 
 export interface EditableExtractedTopic {
@@ -83,11 +84,20 @@ export async function requestSyllabusExtraction(params: {
     throw new Error(validation.error || 'Invalid syllabus image file.');
   }
 
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('Authentication required. Please sign in before uploading a syllabus image.');
+  }
+  const idToken = await currentUser.getIdToken();
+
   const imageBase64 = await fileToBase64(params.file);
 
   const response = await fetch('/api/extract-syllabus', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`
+    },
     body: JSON.stringify({
       imageBase64,
       mimeType: params.file.type || 'image/jpeg',

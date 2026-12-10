@@ -26,7 +26,12 @@ import { useAuth } from '../../context/AuthContext';
 import { useAcademicData } from '../../context/AcademicDataContext';
 import { resolveUserScope } from '../../services/ai/academicScope';
 import { queryAcademicIntelligence } from '../../services/ai/aiIntelligenceService';
-import { MarkdownRenderer } from './MarkdownRenderer';
+import { AiResponseSource } from '../../services/ai/types';
+import {
+  AiSourceBadge,
+  ChatMarkdownRenderer,
+  CopyReplyButton
+} from './ChatMarkdownRenderer';
 
 interface ChatMessage {
   id: string;
@@ -35,6 +40,7 @@ interface ChatMessage {
   timestamp: number;
   intent?: string;
   suggestedFollowUps?: string[];
+  responseSource?: AiResponseSource;
 }
 
 interface QuickActionConfig {
@@ -100,12 +106,12 @@ export const FloatingStudyCompanion: React.FC = () => {
   const quickActions: QuickActionConfig[] = useMemo(() => {
     if (currentRole === 'student') {
       return [
-        { label: 'My Attendance', query: 'What is my current attendance and how many classes do I need for 75%?', icon: Calendar, color: 'text-emerald-700 bg-emerald-50 border-emerald-200' },
-        { label: 'My Marks', query: 'How are my marks and which subjects need attention?', icon: FileText, color: 'text-blue-700 bg-blue-50 border-blue-200' },
-        { label: 'Missed Syllabus', query: 'What syllabus topics did I miss during my absent classes?', icon: Compass, color: 'text-amber-700 bg-amber-50 border-amber-200' },
-        { label: 'Study Plan', query: 'Create a focused 7-day study recovery plan for my subjects.', icon: Lightbulb, color: 'text-purple-700 bg-purple-50 border-purple-200' },
-        { label: 'Exam Prep', query: 'How should I prepare for upcoming semester exams?', icon: Calculator, color: 'text-teal-700 bg-teal-50 border-teal-200' },
-        { label: 'What Should I Focus On?', query: 'Which subjects need my immediate attention?', icon: HelpCircle, color: 'text-rose-700 bg-rose-50 border-rose-200' }
+        { label: 'Attendance Shortage', query: 'Check my attendance shortage and how many classes I need for 75%.', icon: Calendar, color: 'text-emerald-700 bg-emerald-50 border-emerald-200' },
+        { label: 'Non-Local Outing', query: 'How do I apply for Non-Local Outing?', icon: Compass, color: 'text-teal-700 bg-teal-50 border-teal-200' },
+        { label: 'PID Controller', query: 'Explain PID controller simply', icon: Lightbulb, color: 'text-purple-700 bg-purple-50 border-purple-200' },
+        { label: '3-Day Revision Plan', query: 'Make a 3-day exam revision plan', icon: Calculator, color: 'text-blue-700 bg-blue-50 border-blue-200' },
+        { label: 'My Marks', query: 'How are my marks and which subjects need attention?', icon: FileText, color: 'text-amber-700 bg-amber-50 border-amber-200' },
+        { label: 'Missed Syllabus', query: 'What syllabus topics did I miss during my absent classes?', icon: HelpCircle, color: 'text-rose-700 bg-rose-50 border-rose-200' }
       ];
     }
 
@@ -232,14 +238,23 @@ Providing institution-wide aggregate analytics across departments, students, fac
     setIsLoading(true);
 
     try {
-      const response = await queryAcademicIntelligence(textToSend, scopedContext, messages);
+      const historyPayload = messages
+        .filter((m) => !m.id.startsWith('initial-welcome') && !m.id.startsWith('welcome-'))
+        .slice(-8)
+        .map((m) => ({
+          role: m.sender === 'user' ? ('user' as const) : ('model' as const),
+          text: m.text
+        }));
+
+      const response = await queryAcademicIntelligence(textToSend, scopedContext, historyPayload);
       const aiMsg: ChatMessage = {
         id: `ai-${Date.now()}`,
         sender: 'ai',
         text: response.text,
         timestamp: Date.now(),
         intent: response.intent,
-        suggestedFollowUps: response.suggestedFollowUps
+        suggestedFollowUps: response.suggestedFollowUps,
+        responseSource: response.responseSource
       };
       setMessages(prev => [...prev, aiMsg]);
     } catch (err) {
@@ -250,6 +265,7 @@ Providing institution-wide aggregate analytics across departments, students, fac
           sender: 'ai',
           text: `Encountered a momentary processing hiccup. Please ask your question again or select one of the quick actions below.`,
           timestamp: Date.now(),
+          responseSource: 'offline_fallback',
           suggestedFollowUps: quickActions.slice(0, 3).map(q => q.label)
         }
       ]);
@@ -424,7 +440,15 @@ Providing institution-wide aggregate analytics across departments, students, fac
                         }`}
                       >
                         {m.sender === 'ai' ? (
-                          <MarkdownRenderer content={m.text} />
+                          <div className="space-y-2">
+                            <ChatMarkdownRenderer content={m.text} />
+                            {!m.id.startsWith('initial-welcome') && !m.id.startsWith('welcome-') && (
+                              <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                                <AiSourceBadge source={m.responseSource} />
+                                <CopyReplyButton text={m.text} />
+                              </div>
+                            )}
+                          </div>
                         ) : (
                           <p className="whitespace-pre-wrap">{m.text}</p>
                         )}

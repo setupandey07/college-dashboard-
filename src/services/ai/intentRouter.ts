@@ -13,6 +13,16 @@ export function detectAcademicIntent(query: string, role: UserRole): AcademicAiI
 
   const lower = query.toLowerCase().trim();
 
+  // Campus portal workflow & how-to questions route cleanly to general (Live Gemini with NIT AP workflow guide)
+  if (
+    /\b(non-local|outing|gate\s*pass|caretaker|security\s*guard|qr\s*scanner|medical\s*leave|od\s*leave|on-duty|complaint|helpdesk|welfare|venue\s*booking|biometric|face\s*enrollment|face\s*recognition)\b/.test(
+      lower
+    ) &&
+    !/\b(my\s+attendance|attendance\s+shortage|below\s+75|shortage\s+status)\b/.test(lower)
+  ) {
+    return 'general';
+  }
+
   // ==========================================
   // 1. STUDENT INTENTS
   // ==========================================

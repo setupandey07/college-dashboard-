@@ -14,6 +14,7 @@ import {
 import { useAcademicData } from '../../context/AcademicDataContext';
 import { useAuth } from '../../context/AuthContext';
 import { WorkloadItem } from '../../types';
+import { ACADEMIC_SECTIONS } from '../../lib/academicConstants';
 
 export const WorkloadModule: React.FC = () => {
   const { currentRole } = useAuth();
@@ -63,7 +64,7 @@ export const WorkloadModule: React.FC = () => {
       code: s.code,
       name: s.name,
       semester: s.semester,
-      section: 'A',
+      section: ACADEMIC_SECTIONS[0],
       type: s.type === 'lab' ? 'lab' : 'lecture',
       hours: s.type === 'lab' ? 3 : (s.credits ? Math.max(3, s.credits) : 3)
     }));

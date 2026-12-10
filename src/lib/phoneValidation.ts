@@ -35,6 +35,23 @@ export function sanitizePhoneInput(raw: string): string {
 }
 
 /**
+ * Normalizes a pre-filled phone value (e.g. from saved user profiles that may include
+ * `+91`, leading `0`, spaces, or dashes) cleanly into a 10-digit mobile string.
+ */
+export function normalizePrefillPhone(raw: string | undefined | null): string {
+  if (!raw) return '';
+  const digitsOnly = raw.replace(/\D/g, '');
+  if (!digitsOnly) return '';
+  if (digitsOnly.length >= 12 && digitsOnly.startsWith('91')) {
+    return digitsOnly.slice(2, 12);
+  }
+  if (digitsOnly.length === 11 && digitsOnly.startsWith('0')) {
+    return digitsOnly.slice(1, 11);
+  }
+  return digitsOnly.slice(0, 10);
+}
+
+/**
  * KeyDown event handler for phone inputs to prevent non-digit characters at keyboard level.
  * Allows navigation keys, shortcuts (copy/paste/select all/undo),
  * and strictly blocks '+', letters, spaces, and other symbols.

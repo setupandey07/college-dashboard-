@@ -1885,11 +1885,14 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
   };
 
   const deleteAnnouncement = async (id: string) => {
+    const prevSnapshot = announcements;
     setAnnouncements(prev => prev.filter(a => a.id !== id));
     try {
       await firestoreDeleteAnnouncement(id);
     } catch (e) {
       console.error('Error deleting announcement in Firestore:', e);
+      setAnnouncements(prevSnapshot);
+      throw e;
     }
   };
 
@@ -2141,13 +2144,24 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
       console.error(err.message);
       throw err;
     }
+
+    const prevUsers = users;
+    const prevStudents = students;
+    setUsers(prev => prev.filter(u => u.id !== userId));
+    setStudents(prev => prev.filter(s => s.userId !== userId && s.id !== userId));
+
     try {
-      await firestoreDeleteUser(userId);
-      await firestoreDeleteStudent(userId);
-      setUsers(prev => prev.filter(u => u.id !== userId));
-      setStudents(prev => prev.filter(s => s.userId !== userId && s.id !== userId));
+      const [userRes] = await Promise.allSettled([
+        firestoreDeleteUser(userId),
+        firestoreDeleteStudent(userId)
+      ]);
+      if (userRes.status === 'rejected') {
+        throw userRes.reason;
+      }
     } catch (e) {
       console.error('Error deleting user:', e);
+      setUsers(prevUsers);
+      setStudents(prevStudents);
       throw e;
     }
   };
@@ -2221,11 +2235,14 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
   };
 
   const deleteNote = async (noteId: string) => {
+    const prevNotes = notes;
     setNotes(prev => prev.filter(n => n.id !== noteId));
     try {
       await firestoreDeleteNote(noteId, currentUser?.name || 'Course Faculty', currentRole);
     } catch (e) {
       console.error('Error deleting note in Firestore:', e);
+      setNotes(prevNotes);
+      throw e;
     }
   };
 
@@ -2349,11 +2366,14 @@ export const AcademicDataProvider: React.FC<{ children: React.ReactNode }> = ({ 
     if (targetQuery) {
       assertQueryAccessAuthorized(currentUser, currentRole, targetQuery, 'delete');
     }
+    const prevQueries = queriesRef.current;
+    setQueries(prev => prev.filter(q => q.id !== queryId));
     try {
       await firestoreDeleteQuery(queryId);
-      setQueries(prev => prev.filter(q => q.id !== queryId));
     } catch (e) {
       console.error('Error deleting query:', e);
+      setQueries(prevQueries);
+      throw e;
     }
   };
 
