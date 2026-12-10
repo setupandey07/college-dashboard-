@@ -1,24 +1,13 @@
-node_modules/
-build/
-dist/
-coverage/
-.DS_Store
-*.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-.env*
-!.env.example
-*.local
-*.pem
-*.key
-*serviceAccount*.json
-*service-account*.json
-*firebase-adminsdk*.json
 .gemini/
 .idea/
 .vscode/
+
+# Python
 .venv/
 __pycache__/
 *.py[cod]
 biometric_vault/
+
+# Environment variables and local deployment
+.env.local
+.vercel/

@@ -155,6 +155,7 @@ export interface SyllabusTopic {
   description?: string;
   subunit?: string;
   subtopics?: string[];
+  sourcePage?: number;
   hours: number;
   completed: boolean;
   status?: TopicCoverageStatus;
@@ -166,6 +167,7 @@ export interface SyllabusUnit {
   unitNumber: number;
   title: string;
   description?: string;
+  sourcePage?: number;
   plannedHours: number;
   completedHours: number;
   isCompleted: boolean;
@@ -553,6 +555,19 @@ export interface MasterNote {
   fileSize?: string;
   fileType?: string;
   storagePath?: string;
+  extractedText?: string;
+  ocrStatus?: 'idle' | 'processing' | 'completed' | 'failed';
+  ocrSourceType?: 'image' | 'digital_pdf' | 'scanned_pdf' | 'mixed_pdf';
+  ocrLanguage?: string;
+  ocrPageCount?: number;
+  ocrChunkCount?: number;
+  ocrRunId?: string;
+  activeOcrRunId?: string;
+  ocrStoragePath?: string;
+  ocrStartedAt?: string;
+  ocrProcessedAt?: string;
+  ocrError?: string;
+  ocrSnippet?: string;
   uploadedBy: string; // UID of authenticated user
   uploadedByName: string; // Authenticated author name
   uploadedByEmail?: string;
@@ -861,4 +876,16 @@ export interface WelfareEventProposal {
   reviewedAt?: string;
   createdAt: string;
   updatedAt?: any;
+}
+
+export interface NoteOcrChunk {
+  id: string;
+  noteId: string;
+  ocrRunId: string;
+  chunkIndex: number;
+  pageNumber: number;
+  extractionMethod: 'pdf_text' | 'tesseract_ocr';
+  text: string;
+  charCount: number;
+  createdAt: string;
 }
