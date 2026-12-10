@@ -1,4 +1,7 @@
 import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { matchesSearchTokens, SearchSeedProps } from '../../lib/globalSearch';
+import { ModuleSearchInput } from '../common/ModuleSearchInput';
+import { SearchEmptyState } from '../common/SearchEmptyState';
 import {
   AlertCircle,
   AlertTriangle,
@@ -53,7 +56,7 @@ function formatDateTimeDisplay(raw?: string): string {
   });
 }
 
-export interface CaretakerOutingPanelProps {
+export interface CaretakerOutingPanelProps extends SearchSeedProps {
   initialFilter?: OutingFilterTab;
   showHeader?: boolean;
 }
@@ -61,6 +64,8 @@ export interface CaretakerOutingPanelProps {
 export const CaretakerOutingPanel: React.FC<CaretakerOutingPanelProps> = ({
   initialFilter = 'pending',
   showHeader = true,
+  initialSearchQuery,
+  searchSeedKey,
 }) => {
   const {
     currentUser,
@@ -120,8 +125,15 @@ export const CaretakerOutingPanel: React.FC<CaretakerOutingPanelProps> = ({
   const [loading, setLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [filterTab, setFilterTab] = useState<OutingFilterTab>(initialFilter);
-  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState<string>(initialSearchQuery || '');
   const deferredSearchQuery = useDeferredValue(searchQuery);
+
+  useEffect(() => {
+    if (initialSearchQuery && searchSeedKey) {
+      setSearchQuery(initialSearchQuery);
+      setFilterTab('all');
+    }
+  }, [initialSearchQuery, searchSeedKey]);
 
   // Review drawer/modal state
   const [reviewingOuting, setReviewingOuting] = useState<OutingRequest | null>(null);
@@ -189,16 +201,16 @@ export const CaretakerOutingPanel: React.FC<CaretakerOutingPanelProps> = ({
   }, [outings]);
 
   const filteredOutings = useMemo(() => {
-    const q = deferredSearchQuery.trim().toLowerCase();
     return outings.filter((item) => {
       if (filterTab !== 'all' && item.status !== filterTab) return false;
-      if (!q) return true;
-      return (
-        item.studentName.toLowerCase().includes(q) ||
-        item.usn.toLowerCase().includes(q) ||
-        item.hostelBlock.toLowerCase().includes(q) ||
-        item.destinationCity.toLowerCase().includes(q)
-      );
+      return matchesSearchTokens(deferredSearchQuery, [
+        item.studentName,
+        item.usn,
+        item.hostelBlock,
+        item.destinationCity,
+        item.passCode,
+        item.reason,
+      ]);
     });
   }, [outings, filterTab, deferredSearchQuery]);
 
@@ -460,16 +472,12 @@ export const CaretakerOutingPanel: React.FC<CaretakerOutingPanelProps> = ({
           ))}
         </div>
 
-        <div className="relative w-full lg:w-80">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search Student, USN, Hostel Block, Destination..."
-            className="w-full pl-9 pr-3 py-2 text-xs bg-[#F4F8F5] border border-[#DCE8E0] rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-700"
-          />
-        </div>
+        <ModuleSearchInput
+          value={searchQuery}
+          onChange={setSearchQuery}
+          placeholder="Search Student, USN, Pass Code, Hostel Block, Destination..."
+          className="w-full lg:w-80"
+        />
       </div>
 
       {loadError && (
@@ -484,12 +492,15 @@ export const CaretakerOutingPanel: React.FC<CaretakerOutingPanelProps> = ({
         {loading ? (
           <div className="py-12 text-center text-xs text-slate-400">Loading outing applications...</div>
         ) : filteredOutings.length === 0 ? (
-          <div className="py-12 text-center space-y-2 px-4">
-            <Plane className="w-8 h-8 text-slate-300 mx-auto" />
-            <p className="text-xs font-semibold text-slate-600">No outing requests match this filter</p>
-            <p className="text-[11px] text-slate-400">
-              Try switching status tabs or clearing your search query.
-            </p>
+          <div className="p-6">
+            <SearchEmptyState
+              query={searchQuery}
+              onClear={() => {
+                setSearchQuery('');
+                setFilterTab('all');
+              }}
+              contextLabel="outing requests"
+            />
           </div>
         ) : (
           <div className="divide-y divide-slate-100">

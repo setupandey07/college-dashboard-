@@ -55,11 +55,19 @@ import {
   normalizeTimetableSlots
 } from '../../services/firestore/timetables';
 
-export interface AttendanceModuleProps {
+import { matchesSearchTokens, SearchSeedProps } from '../../lib/globalSearch';
+import { ModuleSearchInput } from '../common/ModuleSearchInput';
+import { SearchEmptyState } from '../common/SearchEmptyState';
+
+export interface AttendanceModuleProps extends SearchSeedProps {
   initialTab?: 'marking' | 'sessions' | 'studentView' | 'shortage' | 'myHistory' | 'myShortage' | 'missedCatchUp';
 }
 
-export const AttendanceModule: React.FC<AttendanceModuleProps> = ({ initialTab }) => {
+export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
+  initialTab,
+  initialSearchQuery,
+  searchSeedKey
+}) => {
   const { currentRole, currentUser, actualRole, isSimulatingRole } = useAuth();
   const {
     subjects,
@@ -94,7 +102,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({ initialTab }
   >(initialTab || (isTeacherOrAdmin && actualRole !== 'student' ? 'marking' : 'studentView'));
 
   // Personal Attendance History Filter States
-  const [historySearch, setHistorySearch] = useState('');
+  const [historySearch, setHistorySearch] = useState(initialSearchQuery || '');
   const deferredHistorySearch = useDeferredValue(historySearch);
   const [historySubjectFilter, setHistorySubjectFilter] = useState('all');
   const [historyStatusFilter, setHistoryStatusFilter] = useState<'all' | 'present' | 'absent'>('all');
@@ -102,6 +110,13 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({ initialTab }
   // Missed Topics & Learning Catch-Up Filter States
   const [missedSearch, setMissedSearch] = useState('');
   const deferredMissedSearch = useDeferredValue(missedSearch);
+
+  useEffect(() => {
+    if (initialSearchQuery && searchSeedKey) {
+      setHistorySearch(initialSearchQuery);
+      setMissedSearch(initialSearchQuery);
+    }
+  }, [initialSearchQuery, searchSeedKey]);
   const [missedSubjectFilter, setMissedSubjectFilter] = useState('all');
 
   // SECTION FILTER: Strictly Database Sections (Section A, Section B)
@@ -287,14 +302,12 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({ initialTab }
           return false;
         }
       }
-      if (deferredHistorySearch.trim()) {
-        const q = deferredHistorySearch.toLowerCase().trim();
-        const topicMatch = (rec.topicCovered || '').toLowerCase().includes(q);
-        const subMatch = (rec.subjectName || '').toLowerCase().includes(q) || (rec.subjectCode || '').toLowerCase().includes(q);
-        const facMatch = (rec.facultyName || '').toLowerCase().includes(q);
-        if (!topicMatch && !subMatch && !facMatch) return false;
-      }
-      return true;
+      return matchesSearchTokens(deferredHistorySearch, [
+        rec.topicCovered,
+        rec.subjectName,
+        rec.subjectCode,
+        rec.facultyName
+      ]);
     });
   }, [personalHistory, historyStatusFilter, historySubjectFilter, deferredHistorySearch]);
 
@@ -312,16 +325,12 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({ initialTab }
           return false;
         }
       }
-      if (deferredMissedSearch.trim()) {
-        const q = deferredMissedSearch.toLowerCase().trim();
-        const topicMatch = (rec.topicCovered || '').toLowerCase().includes(q);
-        const subMatch =
-          (rec.subjectName || '').toLowerCase().includes(q) ||
-          (rec.subjectCode || '').toLowerCase().includes(q);
-        const facMatch = (rec.facultyName || '').toLowerCase().includes(q);
-        if (!topicMatch && !subMatch && !facMatch) return false;
-      }
-      return true;
+      return matchesSearchTokens(deferredMissedSearch, [
+        rec.topicCovered,
+        rec.subjectName,
+        rec.subjectCode,
+        rec.facultyName
+      ]);
     });
   }, [missedClasses, missedSubjectFilter, deferredMissedSearch]);
 
@@ -2747,16 +2756,12 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({ initialTab }
           {/* Functional Personal Filter Bar */}
           <div className="bg-white p-4 rounded-xl border border-[#D9E6DE] space-y-3 shadow-2xs">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-              <div className="relative flex-1">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  placeholder="Search by topic, instructor, or course..."
-                  value={historySearch}
-                  onChange={e => setHistorySearch(e.target.value)}
-                  className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-[#D9E6DE] text-xs bg-[#F9FCFA] focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#1B8B67]"
-                />
-              </div>
+              <ModuleSearchInput
+                value={historySearch}
+                onChange={setHistorySearch}
+                placeholder="Search by topic, instructor, or course..."
+                className="flex-1"
+              />
 
               <div className="flex items-center gap-2">
                 <select
@@ -2788,6 +2793,19 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({ initialTab }
           {/* Personal Lecture Log Table */}
           <div className="bg-white rounded-xl border border-[#D9E6DE] overflow-hidden shadow-2xs">
             {filteredPersonalHistory.length === 0 ? (
+              historySearch.trim() ? (
+                <div className="p-6">
+                  <SearchEmptyState
+                    query={historySearch}
+                    onClear={() => {
+                      setHistorySearch('');
+                      setHistorySubjectFilter('all');
+                      setHistoryStatusFilter('all');
+                    }}
+                    contextLabel="attendance records"
+                  />
+                </div>
+              ) : (
               <div className="p-12 text-center text-slate-500">
                 <CalendarCheck className="w-10 h-10 text-slate-300 mx-auto mb-2" />
                 <p className="font-semibold text-slate-700">No attendance history records found</p>
@@ -2797,6 +2815,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({ initialTab }
                     : 'No records match your selected filter criteria. Try resetting the filters.'}
                 </p>
               </div>
+              )
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-left">
@@ -2937,16 +2956,12 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({ initialTab }
           {/* Functional Catch-Up Filter Bar */}
           <div className="bg-white p-4 rounded-xl border border-[#D9E6DE] space-y-3 shadow-2xs">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-              <div className="relative flex-1">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  placeholder="Search missed topics by keyword, syllabus title, or course..."
-                  value={missedSearch}
-                  onChange={e => setMissedSearch(e.target.value)}
-                  className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-[#D9E6DE] text-xs bg-[#F9FCFA] focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#1B8B67]"
-                />
-              </div>
+              <ModuleSearchInput
+                value={missedSearch}
+                onChange={setMissedSearch}
+                placeholder="Search missed topics by keyword, syllabus title, or course..."
+                className="flex-1"
+              />
 
               <div className="flex items-center gap-2">
                 <select

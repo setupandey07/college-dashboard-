@@ -1,4 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { matchesSearchTokens, SearchSeedProps } from '../../lib/globalSearch';
+import { ModuleSearchInput } from '../common/ModuleSearchInput';
+import { SearchEmptyState } from '../common/SearchEmptyState';
 import {
   AlertCircle,
   AlertTriangle,
@@ -55,7 +58,10 @@ function formatDateTimeDisplay(raw?: string): string {
   });
 }
 
-export const OutingModule: React.FC = () => {
+export const OutingModule: React.FC<SearchSeedProps> = ({
+  initialSearchQuery,
+  searchSeedKey,
+}) => {
   const { currentUser, firebaseUser, actualRole, isSimulatingRole } = useAuth();
   const studentUid = firebaseUser?.uid || '';
   const isRealStudentSession = actualRole === 'student' && !isSimulatingRole && Boolean(studentUid);
@@ -89,7 +95,28 @@ export const OutingModule: React.FC = () => {
   const [outings, setOutings] = useState<OutingRequest[]>([]);
   const [historyLoading, setHistoryLoading] = useState<boolean>(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historySearch, setHistorySearch] = useState<string>(initialSearchQuery || '');
+  const deferredHistorySearch = useDeferredValue(historySearch);
   const [selectedPass, setSelectedPass] = useState<OutingRequest | null>(null);
+
+  useEffect(() => {
+    if (initialSearchQuery && searchSeedKey) {
+      setHistorySearch(initialSearchQuery);
+    }
+  }, [initialSearchQuery, searchSeedKey]);
+
+  const filteredOutings = useMemo(() => {
+    return outings.filter((item) =>
+      matchesSearchTokens(deferredHistorySearch, [
+        item.passCode,
+        item.destinationCity,
+        item.destinationAddress,
+        item.reason,
+        item.modeOfTransport,
+        item.status,
+      ])
+    );
+  }, [outings, deferredHistorySearch]);
 
   // Sync profile pre-fills if user updates profile after mount and fields are still empty
   useEffect(() => {
@@ -575,6 +602,14 @@ export const OutingModule: React.FC = () => {
             </span>
           </div>
 
+          {outings.length > 0 && (
+            <ModuleSearchInput
+              value={historySearch}
+              onChange={setHistorySearch}
+              placeholder="Search destination, pass code (NCG-...), reason, status..."
+            />
+          )}
+
           {historyError && (
             <div className="bg-red-50 border border-red-200 rounded-xl p-3 flex items-start gap-2 text-xs text-red-700">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -592,9 +627,15 @@ export const OutingModule: React.FC = () => {
                 Submit your outstation travel details on the left to request a Caretaker-signed Gate Pass.
               </p>
             </div>
+          ) : filteredOutings.length === 0 ? (
+            <SearchEmptyState
+              query={historySearch}
+              onClear={() => setHistorySearch('')}
+              contextLabel="outing requests"
+            />
           ) : (
             <div className="space-y-3 max-h-[680px] overflow-y-auto pr-1">
-              {outings.map((item) => {
+              {filteredOutings.map((item) => {
                 const badge = STATUS_BADGE_MAP[item.status] || STATUS_BADGE_MAP.pending;
                 return (
                   <div

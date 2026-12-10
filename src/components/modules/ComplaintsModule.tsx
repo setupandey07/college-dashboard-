@@ -1,4 +1,7 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { matchesSearchTokens, SearchSeedProps } from '../../lib/globalSearch';
+import { ModuleSearchInput } from '../common/ModuleSearchInput';
+import { SearchEmptyState } from '../common/SearchEmptyState';
 import {
   AlertCircle,
   AlertTriangle,
@@ -86,7 +89,10 @@ function formatTimestamp(raw?: string): string {
 
 type FilterStatus = 'all' | ComplaintStatus;
 
-export const ComplaintsModule: React.FC = () => {
+export const ComplaintsModule: React.FC<SearchSeedProps> = ({
+  initialSearchQuery,
+  searchSeedKey,
+}) => {
   const { currentUser, firebaseUser, actualRole, isSimulatingRole } = useAuth();
   const studentUid = firebaseUser?.uid || '';
   const isRealStudentSession = actualRole === 'student' && !isSimulatingRole && Boolean(studentUid);
@@ -115,7 +121,16 @@ export const ComplaintsModule: React.FC = () => {
   const [loadingTickets, setLoadingTickets] = useState<boolean>(false);
   const [ticketsError, setTicketsError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<FilterStatus>('all');
+  const [trackerSearch, setTrackerSearch] = useState<string>(initialSearchQuery || '');
+  const deferredTrackerSearch = useDeferredValue(trackerSearch);
   const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialSearchQuery && searchSeedKey) {
+      setTrackerSearch(initialSearchQuery);
+      setStatusFilter('all');
+    }
+  }, [initialSearchQuery, searchSeedKey]);
 
   // Student rating & reopen state
   const [ratingDrafts, setRatingDrafts] = useState<Record<string, { rating: number; feedback: string }>>({});
@@ -190,9 +205,19 @@ export const ComplaintsModule: React.FC = () => {
   }, [complaints]);
 
   const filteredComplaints = useMemo(() => {
-    if (statusFilter === 'all') return complaints;
-    return complaints.filter((c) => c.status === statusFilter);
-  }, [complaints, statusFilter]);
+    return complaints.filter((c) => {
+      if (statusFilter !== 'all' && c.status !== statusFilter) return false;
+      return matchesSearchTokens(deferredTrackerSearch, [
+        c.ticketCode,
+        c.title,
+        c.description,
+        c.location,
+        c.category,
+        c.priority,
+        c.status,
+      ]);
+    });
+  }, [complaints, statusFilter, deferredTrackerSearch]);
 
   const handleEvidenceChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setFormError(null);
@@ -663,6 +688,12 @@ export const ComplaintsModule: React.FC = () => {
             ))}
           </div>
 
+          <ModuleSearchInput
+            value={trackerSearch}
+            onChange={setTrackerSearch}
+            placeholder="Search ticket code (CMP-...), title, location, or category..."
+          />
+
           {ticketsError && (
             <div className="bg-red-50 border border-red-200 rounded-xl p-3 flex items-start gap-2 text-xs text-red-700">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -692,6 +723,16 @@ export const ComplaintsModule: React.FC = () => {
           {loadingTickets ? (
             <div className="py-10 text-center text-xs text-slate-400">Loading your complaint tickets...</div>
           ) : filteredComplaints.length === 0 ? (
+            trackerSearch.trim() ? (
+              <SearchEmptyState
+                query={trackerSearch}
+                onClear={() => {
+                  setTrackerSearch('');
+                  setStatusFilter('all');
+                }}
+                contextLabel="complaints"
+              />
+            ) : (
             <div className="py-10 text-center space-y-2 border border-dashed border-slate-200 rounded-xl bg-slate-50/50 px-4">
               <LifeBuoy className="w-7 h-7 text-slate-300 mx-auto" />
               <p className="text-xs font-semibold text-slate-600">
@@ -703,6 +744,7 @@ export const ComplaintsModule: React.FC = () => {
                 Submitted complaints appear immediately with their generated CMP tracking code.
               </p>
             </div>
+            )
           ) : (
             <div className="space-y-3 max-h-[720px] overflow-y-auto pr-1">
               {filteredComplaints.map((ticket) => {

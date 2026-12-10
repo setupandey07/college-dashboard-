@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useDeferredValue, useMemo, useCallback } from 'react';
 import {
   Bell,
   Sparkles,
@@ -21,11 +21,41 @@ import { useAuth } from '../../context/AuthContext';
 import { useAcademicData } from '../../context/AcademicDataContext';
 import { UserRole } from '../../types';
 import { filterQueriesForUser } from '../../lib/queryPrivacy';
+import {
+  CampusComplaint,
+  OutingRequest,
+  StudentLeaveRequest,
+  WelfareEventProposal
+} from '../../types';
+import {
+  getSearchableNavItemsForRole,
+  matchesSearchTokens,
+  RankableSearchResult,
+  rankSearchResults
+} from '../../lib/globalSearch';
+import {
+  subscribeActiveCheckedOutOutings,
+  subscribeAllOutings,
+  subscribeStudentOutings
+} from '../../services/firestore/outings';
+import { subscribeAllComplaints, subscribeStudentComplaints } from '../../services/firestore/complaints';
+import {
+  subscribeAllLeaveRequests,
+  subscribeDepartmentLeaveRequests,
+  subscribeStudentLeaveRequests
+} from '../../services/firestore/leaves';
+import { subscribeAllWelfareProposals, subscribeStudentWelfareProposals } from '../../services/firestore/welfare';
 import { NavTab } from './Sidebar';
+
+export interface GlobalNavigateOptions {
+  subjectId?: string;
+  searchQuery?: string;
+  recordId?: string;
+}
 
 interface HeaderProps {
   currentTab: string;
-  onSelectTab?: (tab: NavTab) => void;
+  onSelectTab?: (tab: NavTab, options?: GlobalNavigateOptions) => void;
   onOpenAiAssistant?: () => void;
   onNavigateToProfile: () => void;
   onOpenMobileMenu: () => void;
@@ -38,10 +68,24 @@ export const Header: React.FC<HeaderProps> = ({
   onNavigateToProfile,
   onOpenMobileMenu
 }) => {
-  const { currentUser, currentRole, setRole, returnToAdmin, logout, isDevRoleSwitcherActive, isSimulatingRole } = useAuth();
+  const {
+    currentUser,
+    firebaseUser,
+    actualRole,
+    effectiveRole,
+    currentRole,
+    setRole,
+    returnToAdmin,
+    logout,
+    isDevRoleSwitcherActive,
+    isSimulatingRole
+  } = useAuth();
   const {
     announcements,
     queries,
+    users,
+    subjects,
+    departments,
     notifications,
     noticeNotifications,
     unreadNotificationCount,
@@ -55,10 +99,100 @@ export const Header: React.FC<HeaderProps> = ({
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [showRoleMenu, setShowRoleMenu] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [hasActivatedRecordSearch, setHasActivatedRecordSearch] = useState(false);
+  const [highlightedIndex, setHighlightedIndex] = useState(0);
+
+  const [roleOutings, setRoleOutings] = useState<OutingRequest[]>([]);
+  const [roleActiveCheckedOut, setRoleActiveCheckedOut] = useState<OutingRequest[]>([]);
+  const [roleComplaints, setRoleComplaints] = useState<CampusComplaint[]>([]);
+  const [roleLeaves, setRoleLeaves] = useState<StudentLeaveRequest[]>([]);
+  const [roleProposals, setRoleProposals] = useState<WelfareEventProposal[]>([]);
 
   const roleMenuRef = useRef<HTMLDivElement>(null);
   const notifMenuRef = useRef<HTMLDivElement>(null);
   const profileMenuRef = useRef<HTMLDivElement>(null);
+  const searchContainerRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const activeSearchRole = effectiveRole || currentRole;
+
+  // Activate lazy role-scoped record subscriptions once user opens or types >= 2 chars in search
+  useEffect(() => {
+    if (!hasActivatedRecordSearch && deferredSearchQuery.trim().length >= 2) {
+      setHasActivatedRecordSearch(true);
+    }
+  }, [deferredSearchQuery, hasActivatedRecordSearch]);
+
+  useEffect(() => {
+    setRoleOutings([]);
+    setRoleActiveCheckedOut([]);
+    setRoleComplaints([]);
+    setRoleLeaves([]);
+    setRoleProposals([]);
+    setHighlightedIndex(0);
+  }, [activeSearchRole, firebaseUser?.uid]);
+
+  useEffect(() => {
+    if (!hasActivatedRecordSearch || !firebaseUser?.uid) return;
+    const uid = firebaseUser.uid;
+    const deptCode = (currentUser?.departmentCode || '').trim().toUpperCase();
+    const unsubs: Array<() => void> = [];
+
+    if (activeSearchRole === 'student') {
+      unsubs.push(subscribeStudentOutings(uid, setRoleOutings, () => {}));
+      unsubs.push(subscribeStudentComplaints(uid, setRoleComplaints, () => {}));
+      unsubs.push(subscribeStudentLeaveRequests(uid, setRoleLeaves, () => {}));
+      unsubs.push(subscribeStudentWelfareProposals(uid, setRoleProposals, () => {}));
+    } else if (activeSearchRole === 'caretaker') {
+      unsubs.push(subscribeAllOutings(setRoleOutings, () => {}));
+    } else if (activeSearchRole === 'security_guard') {
+      unsubs.push(subscribeActiveCheckedOutOutings(setRoleActiveCheckedOut, () => {}));
+    } else if (activeSearchRole === 'faculty') {
+      if (deptCode && deptCode !== 'UNASSIGNED') {
+        unsubs.push(subscribeDepartmentLeaveRequests(deptCode, setRoleLeaves, () => {}));
+      }
+    } else if (activeSearchRole === 'hod') {
+      unsubs.push(subscribeAllComplaints(setRoleComplaints, () => {}));
+      if (deptCode && deptCode !== 'UNASSIGNED') {
+        unsubs.push(subscribeDepartmentLeaveRequests(deptCode, setRoleLeaves, () => {}));
+      }
+      unsubs.push(subscribeAllWelfareProposals(setRoleProposals, () => {}));
+    } else if (activeSearchRole === 'associate_dean') {
+      unsubs.push(subscribeAllWelfareProposals(setRoleProposals, () => {}));
+    } else if (activeSearchRole === 'admin' && actualRole === 'admin') {
+      unsubs.push(subscribeAllOutings(setRoleOutings, () => {}));
+      unsubs.push(subscribeAllComplaints(setRoleComplaints, () => {}));
+      unsubs.push(subscribeAllLeaveRequests(setRoleLeaves, () => {}));
+      unsubs.push(subscribeAllWelfareProposals(setRoleProposals, () => {}));
+    }
+
+    return () => {
+      unsubs.forEach((u) => {
+        try {
+          u();
+        } catch {
+          // ignore unsubscribe failure
+        }
+      });
+    };
+  }, [hasActivatedRecordSearch, activeSearchRole, actualRole, firebaseUser?.uid, currentUser?.departmentCode]);
+
+  // Global Cmd+K / Ctrl+K shortcut to focus Header Search
+  useEffect(() => {
+    const handleGlobalKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsSearchOpen(true);
+        setHasActivatedRecordSearch(true);
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      }
+    };
+    window.addEventListener('keydown', handleGlobalKey);
+    return () => window.removeEventListener('keydown', handleGlobalKey);
+  }, []);
 
   // Close popups on click outside
   useEffect(() => {
@@ -72,10 +206,328 @@ export const Header: React.FC<HeaderProps> = ({
       if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
         setShowProfileMenu(false);
       }
+      if (searchContainerRef.current && !searchContainerRef.current.contains(e.target as Node)) {
+        setIsSearchOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
+
+  const searchResults = useMemo<RankableSearchResult[]>(() => {
+    const q = deferredSearchQuery.trim();
+    const navItems = getSearchableNavItemsForRole(activeSearchRole);
+    const navResults: RankableSearchResult[] = navItems.map((nav) => ({
+      id: `nav-${nav.id}`,
+      tab: nav.id,
+      category: 'module',
+      title: nav.title,
+      subtitle: nav.description,
+      keywords: [nav.id, ...nav.keywords]
+    }));
+
+    if (!q) {
+      return navResults.slice(0, 7);
+    }
+
+    const candidates: RankableSearchResult[] = navResults.filter((item) =>
+      matchesSearchTokens(q, [item.title, item.subtitle, ...(item.keywords || [])])
+    );
+
+    if (q.length >= 2) {
+      // Announcements visible across all authenticated roles
+      announcements.forEach((a) => {
+        if (matchesSearchTokens(q, [a.title, a.content, a.authorName, a.departmentCode, a.department, a.category])) {
+          candidates.push({
+            id: `anc-${a.id}`,
+            tab: 'announcements',
+            category: 'record',
+            title: a.title,
+            subtitle: `Circular • ${a.authorName} (${a.date})`,
+            searchQuery: a.title,
+            recordId: a.id
+          });
+        }
+      });
+
+      // Course / Subject matches for academic roles
+      if (['student', 'faculty', 'lab_assistant', 'hod', 'admin'].includes(activeSearchRole)) {
+        subjects.forEach((s) => {
+          if (matchesSearchTokens(q, [s.code, s.name, s.departmentCode, s.facultyName])) {
+            candidates.push({
+              id: `sub-${s.id}`,
+              tab: 'syllabus',
+              category: 'record',
+              title: `${s.code} — ${s.name}`,
+              subtitle: `Syllabus • ${s.departmentCode || 'Course'} (Sem ${s.semester || '-'})`,
+              code: s.code,
+              searchQuery: s.code,
+              recordId: s.id
+            });
+          }
+        });
+      }
+
+      // Role-scoped records
+      if (activeSearchRole === 'student') {
+        roleOutings.forEach((o) => {
+          if (matchesSearchTokens(q, [o.passCode, o.destinationCity, o.reason, o.status])) {
+            candidates.push({
+              id: `out-${o.id}`,
+              tab: 'outing',
+              category: 'record',
+              title: `${o.destinationCity} (${o.passCode || o.status.toUpperCase()})`,
+              subtitle: `Outing • ${o.departureDateTime?.slice(0, 10) || ''}`,
+              code: o.passCode,
+              searchQuery: o.passCode || o.destinationCity,
+              recordId: o.id
+            });
+          }
+        });
+        roleComplaints.forEach((c) => {
+          if (matchesSearchTokens(q, [c.ticketCode, c.title, c.location, c.category, c.status])) {
+            candidates.push({
+              id: `cmp-${c.id}`,
+              tab: 'complaints',
+              category: 'record',
+              title: c.title,
+              subtitle: `Complaint ${c.ticketCode} • ${c.location}`,
+              code: c.ticketCode,
+              searchQuery: c.ticketCode,
+              recordId: c.id
+            });
+          }
+        });
+        roleLeaves.forEach((l) => {
+          if (matchesSearchTokens(q, [l.leaveCode, l.title, l.issuerOrOrganizer, l.category, ...(l.affectedCourseCodes || [])])) {
+            candidates.push({
+              id: `lve-${l.id}`,
+              tab: 'medical-od-leave',
+              category: 'record',
+              title: l.title,
+              subtitle: `Leave ${l.leaveCode} • ${l.fromDate} → ${l.toDate}`,
+              code: l.leaveCode,
+              searchQuery: l.leaveCode,
+              recordId: l.id
+            });
+          }
+        });
+        roleProposals.forEach((p) => {
+          if (matchesSearchTokens(q, [p.proposalCode, p.eventTitle, p.clubOrCouncilName, p.venue])) {
+            candidates.push({
+              id: `wel-${p.id}`,
+              tab: 'student-welfare',
+              category: 'record',
+              title: p.eventTitle,
+              subtitle: `Proposal ${p.proposalCode} • ${p.clubOrCouncilName}`,
+              code: p.proposalCode,
+              searchQuery: p.proposalCode,
+              recordId: p.id
+            });
+          }
+        });
+      }
+
+      if (activeSearchRole === 'caretaker' || (activeSearchRole === 'admin' && actualRole === 'admin')) {
+        roleOutings.forEach((o) => {
+          if (matchesSearchTokens(q, [o.passCode, o.studentName, o.usn, o.destinationCity, o.hostelBlock])) {
+            candidates.push({
+              id: `out-adm-${o.id}`,
+              tab: 'outing-approvals',
+              category: 'record',
+              title: `${o.studentName} (${o.usn}) — ${o.destinationCity}`,
+              subtitle: `Outing ${o.passCode || o.status} • Hostel ${o.hostelBlock}`,
+              code: o.passCode || o.usn,
+              searchQuery: o.passCode || o.usn || o.studentName,
+              recordId: o.id
+            });
+          }
+        });
+      }
+
+      if (activeSearchRole === 'security_guard' || (activeSearchRole === 'admin' && actualRole === 'admin')) {
+        // Quick lookup jump into Main Gate Scanner
+        candidates.push({
+          id: `gate-verify-${q}`,
+          tab: 'gate-scanner',
+          category: 'record',
+          title: `Verify Pass "${q.toUpperCase()}" in Main Gate Scanner`,
+          subtitle: 'Pre-fill Gate Pass Code / QR Lookup',
+          code: q.toUpperCase(),
+          searchQuery: q.toUpperCase()
+        });
+        roleActiveCheckedOut.forEach((o) => {
+          if (matchesSearchTokens(q, [o.passCode, o.studentName, o.usn, o.hostelBlock, o.destinationCity])) {
+            candidates.push({
+              id: `gate-out-${o.id}`,
+              tab: 'gate-scanner',
+              category: 'record',
+              title: `${o.studentName} (${o.usn}) — Checked Out`,
+              subtitle: `Pass ${o.passCode || 'N/A'} • Hostel ${o.hostelBlock}`,
+              code: o.passCode || o.usn,
+              searchQuery: o.passCode || o.usn,
+              recordId: o.id
+            });
+          }
+        });
+      }
+
+      if (activeSearchRole === 'faculty' || activeSearchRole === 'hod' || (activeSearchRole === 'admin' && actualRole === 'admin')) {
+        roleLeaves.forEach((l) => {
+          if (matchesSearchTokens(q, [l.leaveCode, l.studentName, l.usn, l.issuerOrOrganizer, l.status, ...(l.affectedCourseCodes || [])])) {
+            candidates.push({
+              id: `lve-rev-${l.id}`,
+              tab: 'leave-approvals',
+              category: 'record',
+              title: `${l.studentName} (${l.usn}) — ${l.title}`,
+              subtitle: `Leave ${l.leaveCode} • ${l.status.replace('_', ' ')}`,
+              code: l.leaveCode,
+              searchQuery: l.leaveCode || l.usn,
+              recordId: l.id
+            });
+          }
+        });
+      }
+
+      if (activeSearchRole === 'hod' || (activeSearchRole === 'admin' && actualRole === 'admin')) {
+        roleComplaints.forEach((c) => {
+          const searchableFields = c.isAnonymous
+            ? [c.ticketCode, c.title, c.location, c.category, c.status]
+            : [c.ticketCode, c.title, c.location, c.studentName, c.usn, c.category];
+          if (matchesSearchTokens(q, searchableFields)) {
+            candidates.push({
+              id: `cmp-desk-${c.id}`,
+              tab: 'complaint-desk',
+              category: 'record',
+              title: `${c.ticketCode} — ${c.title}`,
+              subtitle: `Complaint • ${c.location} (${c.status})`,
+              code: c.ticketCode,
+              searchQuery: c.ticketCode,
+              recordId: c.id
+            });
+          }
+        });
+      }
+
+      if (activeSearchRole === 'associate_dean' || activeSearchRole === 'hod' || (activeSearchRole === 'admin' && actualRole === 'admin')) {
+        roleProposals.forEach((p) => {
+          if (matchesSearchTokens(q, [p.proposalCode, p.eventTitle, p.clubOrCouncilName, p.venue, p.submittedByName, p.usn])) {
+            candidates.push({
+              id: `wel-app-${p.id}`,
+              tab: 'welfare-approvals',
+              category: 'record',
+              title: `${p.proposalCode} — ${p.eventTitle}`,
+              subtitle: `${p.clubOrCouncilName} • ${p.venue.replace(/_/g, ' ')}`,
+              code: p.proposalCode,
+              searchQuery: p.proposalCode || p.eventTitle,
+              recordId: p.id
+            });
+          }
+        });
+      }
+
+      if (activeSearchRole === 'admin' || activeSearchRole === 'hod') {
+        const hodDept = (currentUser?.departmentCode || '').trim().toUpperCase();
+        users.forEach((u) => {
+          if (activeSearchRole === 'hod' && hodDept && (u.departmentCode || '').trim().toUpperCase() !== hodDept) {
+            return;
+          }
+          if (matchesSearchTokens(q, [u.name, u.regId, u.email, u.departmentCode, u.role])) {
+            candidates.push({
+              id: `usr-${u.id}`,
+              tab: 'users',
+              category: 'record',
+              title: `${u.name}${u.regId ? ` (${u.regId})` : ''}`,
+              subtitle: `Directory • ${u.role.toUpperCase()} • ${u.departmentCode || u.department || ''}`,
+              code: u.regId,
+              searchQuery: u.regId || u.name,
+              recordId: u.id
+            });
+          }
+        });
+
+        departments.forEach((d) => {
+          if (matchesSearchTokens(q, [d.code, d.name])) {
+            candidates.push({
+              id: `dept-${d.id}`,
+              tab: 'departments',
+              category: 'record',
+              title: `${d.code} — ${d.name}`,
+              subtitle: 'Academic Department',
+              code: d.code,
+              searchQuery: d.code,
+              recordId: d.id
+            });
+          }
+        });
+      }
+    }
+
+    return rankSearchResults(q, candidates).slice(0, 12);
+  }, [
+    deferredSearchQuery,
+    activeSearchRole,
+    actualRole,
+    announcements,
+    subjects,
+    departments,
+    users,
+    currentUser?.departmentCode,
+    roleOutings,
+    roleActiveCheckedOut,
+    roleComplaints,
+    roleLeaves,
+    roleProposals
+  ]);
+
+  useEffect(() => {
+    setHighlightedIndex(0);
+  }, [deferredSearchQuery, activeSearchRole]);
+
+  const handleSelectSearchResult = useCallback(
+    (result: RankableSearchResult) => {
+      setIsSearchOpen(false);
+      onSelectTab?.(result.tab, {
+        ...(result.tab === 'syllabus' && result.recordId ? { subjectId: result.recordId } : {}),
+        ...(result.searchQuery ? { searchQuery: result.searchQuery } : {}),
+        ...(result.recordId ? { recordId: result.recordId } : {})
+      });
+      searchInputRef.current?.blur();
+    },
+    [onSelectTab]
+  );
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      setIsSearchOpen(false);
+      searchInputRef.current?.blur();
+      return;
+    }
+
+    if (!isSearchOpen && (e.key === 'ArrowDown' || e.key === 'Enter')) {
+      setIsSearchOpen(true);
+      setHasActivatedRecordSearch(true);
+      return;
+    }
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (searchResults.length > 0) {
+        setHighlightedIndex((prev) => (prev + 1) % searchResults.length);
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (searchResults.length > 0) {
+        setHighlightedIndex((prev) => (prev - 1 + searchResults.length) % searchResults.length);
+      }
+    } else if (e.key === 'Enter' && searchResults.length > 0) {
+      e.preventDefault();
+      const target = searchResults[highlightedIndex] || searchResults[0];
+      if (target) {
+        handleSelectSearchResult(target);
+      }
+    }
+  };
 
   const rolesList: { role: UserRole; title: string; subtitle: string; icon: string }[] = [
     { role: 'admin', title: 'Admin', subtitle: 'Academic Affairs & Governance', icon: '🏛️' },
@@ -200,20 +652,120 @@ export const Header: React.FC<HeaderProps> = ({
             </svg>
           </button>
 
-          {/* Reference Search Bar: Search anything — student, faculty, department, course... [⌘ K] */}
-          <div className="relative w-full">
-            <Search className="w-4 h-4 text-[#6F8B7F] absolute left-3.5 top-3" />
+          {/* Interactive Role-Scoped Global Search Bar [⌘K / Ctrl+K] */}
+          <div className="relative w-full" ref={searchContainerRef}>
+            <Search className="w-4 h-4 text-[#6F8B7F] absolute left-3.5 top-3 pointer-events-none" />
             <input
+              ref={searchInputRef}
               type="text"
-              placeholder="Search anything — student, faculty, department, course..."
+              role="combobox"
+              aria-expanded={isSearchOpen}
+              aria-autocomplete="list"
+              placeholder="Search modules, USN, pass codes, tickets... (Ctrl+K)"
               value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-              className="w-full text-xs pl-10 pr-12 py-2.5 bg-[#F4F8F6] border border-[#D9E6DE] rounded-xl focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#1B8B67] focus:border-[#1B8B67] text-[#14382C] placeholder-[#6F8B7F] transition-all"
+              onFocus={() => {
+                setIsSearchOpen(true);
+                setHasActivatedRecordSearch(true);
+              }}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setIsSearchOpen(true);
+              }}
+              onKeyDown={handleSearchKeyDown}
+              className="w-full text-xs pl-10 pr-20 py-2.5 bg-[#F4F8F6] border border-[#D9E6DE] rounded-xl focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#1B8B67] focus:border-[#1B8B67] text-[#14382C] placeholder-[#6F8B7F] transition-all"
             />
-            <div className="absolute right-3 top-2.5 hidden sm:flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#EBF3EE] border border-[#D0E2D6] text-[10px] font-semibold text-[#4D6D61]">
-              <span>⌘</span>
-              <span>K</span>
+            <div className="absolute right-2.5 top-2 flex items-center gap-1.5">
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setHighlightedIndex(0);
+                    searchInputRef.current?.focus();
+                  }}
+                  aria-label="Clear global search"
+                  className="p-1 rounded-md text-[#6F8B7F] hover:text-[#14382C] hover:bg-[#EBF3EE] transition-colors cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <div className="hidden sm:flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#EBF3EE] border border-[#D0E2D6] text-[10px] font-semibold text-[#4D6D61]">
+                <span>⌘</span>
+                <span>K</span>
+              </div>
             </div>
+
+            {isSearchOpen && (
+              <div
+                role="listbox"
+                className="absolute left-0 right-0 mt-2 bg-white border border-[#D9E6DE] rounded-2xl shadow-xl overflow-hidden z-50"
+              >
+                <div className="px-3.5 py-2 border-b border-[#EAF0EC] bg-[#F7FBF8] flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[#527568]">
+                  <span>
+                    {searchQuery.trim()
+                      ? `Search Results (${searchResults.length})`
+                      : 'Quick Navigation (Role Scoped)'}
+                  </span>
+                  <span className="font-normal normal-case text-[#6F8B7F]">
+                    ↑↓ navigate • Enter open • Esc close
+                  </span>
+                </div>
+
+                {searchResults.length === 0 ? (
+                  <div className="p-6 text-center space-y-2">
+                    <p className="text-xs font-semibold text-[#14382C]">
+                      No matching modules or records for &ldquo;{searchQuery.trim()}&rdquo;
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery('');
+                        searchInputRef.current?.focus();
+                      }}
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-[#F4F8F6] border border-[#D9E6DE] text-[11px] font-semibold text-[#14382C] hover:bg-[#EBF3EE] cursor-pointer"
+                    >
+                      <X className="w-3 h-3" /> Clear Search
+                    </button>
+                  </div>
+                ) : (
+                  <div className="max-h-80 overflow-y-auto divide-y divide-[#F0F5F1]">
+                    {searchResults.map((res, idx) => {
+                      const active = idx === highlightedIndex;
+                      return (
+                        <button
+                          key={res.id}
+                          type="button"
+                          role="option"
+                          aria-selected={active}
+                          onMouseEnter={() => setHighlightedIndex(idx)}
+                          onClick={() => handleSelectSearchResult(res)}
+                          className={`w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                            active ? 'bg-[#EAF5EF]' : 'hover:bg-[#F7FBF8]'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded border ${
+                                  res.category === 'record'
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                    : 'bg-slate-100 text-slate-700 border-slate-200'
+                                }`}
+                              >
+                                {res.category === 'record' ? 'Record' : 'Page'}
+                              </span>
+                              <p className="text-xs font-bold text-[#14382C] truncate">{res.title}</p>
+                            </div>
+                            <p className="text-[11px] text-[#527568] truncate mt-0.5">{res.subtitle}</p>
+                          </div>
+                          <ArrowRight className="w-3.5 h-3.5 text-[#1B8B67] shrink-0" />
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

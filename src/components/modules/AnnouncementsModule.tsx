@@ -1,4 +1,7 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useDeferredValue } from 'react';
+import { matchesSearchTokens, SearchSeedProps } from '../../lib/globalSearch';
+import { ModuleSearchInput } from '../common/ModuleSearchInput';
+import { SearchEmptyState } from '../common/SearchEmptyState';
 import {
   Megaphone,
   Plus,
@@ -39,7 +42,10 @@ import {
 
 type ActiveSection = 'all' | 'important' | 'new';
 
-export const AnnouncementsModule: React.FC = () => {
+export const AnnouncementsModule: React.FC<SearchSeedProps> = ({
+  initialSearchQuery,
+  searchSeedKey
+}) => {
   const { currentRole, currentUser } = useAuth();
   const {
     announcements,
@@ -59,7 +65,15 @@ export const AnnouncementsModule: React.FC = () => {
   const [activeSection, setActiveSection] = useState<ActiveSection>('all');
 
   // Search & Filter controls
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(initialSearchQuery || '');
+  const deferredSearch = useDeferredValue(search);
+
+  useEffect(() => {
+    if (initialSearchQuery && searchSeedKey) {
+      setSearch(initialSearchQuery);
+      setActiveSection('all');
+    }
+  }, [initialSearchQuery, searchSeedKey]);
   const [filterCategory, setFilterCategory] = useState<string>('all');
   const [filterDepartment, setFilterDepartment] = useState<string>('all');
   const [filterDate, setFilterDate] = useState<string>('');
@@ -318,16 +332,9 @@ export const AnnouncementsModule: React.FC = () => {
       if (filterReadStatus === 'unread' && isRead) return false;
       if (filterReadStatus === 'read' && !isRead) return false;
 
-      // Search keyword
-      if (search.trim()) {
-        const query = search.toLowerCase();
-        const matchTitle = a.title.toLowerCase().includes(query);
-        const matchContent = a.content.toLowerCase().includes(query);
-        const matchAuthor = a.authorName.toLowerCase().includes(query);
-        const matchDept = (a.department || '').toLowerCase().includes(query);
-        if (!matchTitle && !matchContent && !matchAuthor && !matchDept) {
-          return false;
-        }
+      // Search keyword (multi-word token match)
+      if (!matchesSearchTokens(deferredSearch, [a.title, a.content, a.authorName, a.department, a.departmentCode, a.category])) {
+        return false;
       }
 
       return true;
@@ -340,7 +347,7 @@ export const AnnouncementsModule: React.FC = () => {
     filterDepartment,
     filterDate,
     filterReadStatus,
-    search,
+    deferredSearch,
     readIds
   ]);
 
@@ -600,16 +607,12 @@ export const AnnouncementsModule: React.FC = () => {
       {/* Filter and Search Bar */}
       <div className="flex flex-col gap-3 bg-white p-3.5 rounded-lg border border-[#E2E8F0] text-xs shadow-2xs">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="relative flex-1 max-w-md">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
-            <input
-              type="text"
-              placeholder="Search notices by title, keyword, issuing authority, or department..."
-              value={search}
-              onChange={e => setSearch(e.target.value)}
-              className="w-full text-xs pl-8 pr-3 py-1.5 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#4F46E5]"
-            />
-          </div>
+          <ModuleSearchInput
+            value={search}
+            onChange={setSearch}
+            placeholder="Search notices by title, keyword, issuing authority, or department..."
+            className="flex-1 max-w-md"
+          />
 
           <div className="flex flex-wrap items-center gap-2">
             {/* Category Filter */}
@@ -745,20 +748,11 @@ export const AnnouncementsModule: React.FC = () => {
               </button>
             </>
           ) : (
-            <>
-              <h2 className="text-sm font-bold text-[#0F172A] mb-1">
-                No Circulars Match Selected Filters
-              </h2>
-              <p className="text-xs text-slate-500 max-w-md mx-auto mb-3">
-                No notices found matching the current keyword, category, date, or department filter.
-              </p>
-              <button
-                onClick={resetAllFilters}
-                className="px-3.5 py-1.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer"
-              >
-                Reset All Filters
-              </button>
-            </>
+            <SearchEmptyState
+              query={search}
+              onClear={resetAllFilters}
+              contextLabel="circulars"
+            />
           )}
         </div>
       ) : (

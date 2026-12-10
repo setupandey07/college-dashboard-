@@ -1,4 +1,7 @@
 import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { matchesSearchTokens, SearchSeedProps } from '../../lib/globalSearch';
+import { ModuleSearchInput } from '../common/ModuleSearchInput';
+import { SearchEmptyState } from '../common/SearchEmptyState';
 import {
   AlertCircle,
   AlertTriangle,
@@ -71,7 +74,10 @@ function formatDateTime(raw?: string): string {
   });
 }
 
-export const ComplaintResolutionPanel: React.FC = () => {
+export const ComplaintResolutionPanel: React.FC<SearchSeedProps> = ({
+  initialSearchQuery,
+  searchSeedKey,
+}) => {
   const { currentUser, firebaseUser, actualRole, currentRole, isSimulatingRole } = useAuth();
   const staffUid = firebaseUser?.uid || '';
   const canReadQueue = actualRole === 'admin' || actualRole === 'hod';
@@ -88,8 +94,15 @@ export const ComplaintResolutionPanel: React.FC = () => {
   const [statusTab, setStatusTab] = useState<FilterStatusTab>('all');
   const [categoryFilter, setCategoryFilter] = useState<FilterCategory>('all');
   const [priorityFilter, setPriorityFilter] = useState<FilterPriority>('all');
-  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState<string>(initialSearchQuery || '');
   const deferredSearchQuery = useDeferredValue(searchQuery);
+
+  useEffect(() => {
+    if (initialSearchQuery && searchSeedKey) {
+      setSearchQuery(initialSearchQuery);
+      setStatusTab('all');
+    }
+  }, [initialSearchQuery, searchSeedKey]);
 
   // Modal Review & Action State
   const [reviewingTicket, setReviewingTicket] = useState<CampusComplaint | null>(null);
@@ -171,7 +184,6 @@ export const ComplaintResolutionPanel: React.FC = () => {
   }, [complaints]);
 
   const filteredComplaints = useMemo(() => {
-    const q = deferredSearchQuery.trim().toLowerCase();
     return complaints.filter((item) => {
       if (statusTab === 'overdue') {
         if (!isComplaintOverdue48h(item)) return false;
@@ -181,22 +193,10 @@ export const ComplaintResolutionPanel: React.FC = () => {
       if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
       if (priorityFilter !== 'all' && item.priority !== priorityFilter) return false;
 
-      if (!q) return true;
-      const matchesPublic =
-        item.ticketCode.toLowerCase().includes(q) ||
-        item.title.toLowerCase().includes(q) ||
-        item.location.toLowerCase().includes(q) ||
-        item.description.toLowerCase().includes(q);
-
-      if (matchesPublic) return true;
-      // Only allow searching identity fields for non-anonymous submissions
-      if (!item.isAnonymous) {
-        return (
-          item.studentName.toLowerCase().includes(q) ||
-          item.usn.toLowerCase().includes(q)
-        );
-      }
-      return false;
+      const searchableFields = item.isAnonymous
+        ? [item.ticketCode, item.title, item.location, item.description, item.category, item.status]
+        : [item.ticketCode, item.title, item.location, item.description, item.category, item.status, item.studentName, item.usn];
+      return matchesSearchTokens(deferredSearchQuery, searchableFields);
     });
   }, [complaints, statusTab, categoryFilter, priorityFilter, deferredSearchQuery]);
 
@@ -406,16 +406,12 @@ export const ComplaintResolutionPanel: React.FC = () => {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-          <div className="relative md:col-span-6">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search ticket code, title, location, description, or non-anonymous reporter..."
-              className="w-full pl-9 pr-3 py-2 text-xs bg-[#F4F8F5] border border-[#DCE8E0] rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-700"
-            />
-          </div>
+          <ModuleSearchInput
+            value={searchQuery}
+            onChange={setSearchQuery}
+            placeholder="Search ticket code, title, location, description, or non-anonymous reporter..."
+            className="md:col-span-6"
+          />
 
           <div className="md:col-span-3">
             <select
@@ -460,12 +456,17 @@ export const ComplaintResolutionPanel: React.FC = () => {
         {loading ? (
           <div className="py-12 text-center text-xs text-slate-400">Loading campus complaint tickets...</div>
         ) : filteredComplaints.length === 0 ? (
-          <div className="py-12 text-center space-y-2 px-4">
-            <LifeBuoy className="w-8 h-8 text-slate-300 mx-auto" />
-            <p className="text-xs font-semibold text-slate-600">No complaints match your filters</p>
-            <p className="text-[11px] text-slate-400">
-              Try clearing search terms or switching category/status filters.
-            </p>
+          <div className="p-6">
+            <SearchEmptyState
+              query={searchQuery}
+              onClear={() => {
+                setSearchQuery('');
+                setStatusTab('all');
+                setCategoryFilter('all');
+                setPriorityFilter('all');
+              }}
+              contextLabel="complaints"
+            />
           </div>
         ) : (
           <div className="divide-y divide-slate-100">

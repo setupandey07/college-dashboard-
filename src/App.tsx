@@ -1,7 +1,7 @@
 import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AcademicDataProvider } from './context/AcademicDataContext';
-import { Header } from './components/layout/Header';
+import { GlobalNavigateOptions, Header } from './components/layout/Header';
 import { Sidebar, NavTab } from './components/layout/Sidebar';
 import { RoleSwitcherBanner } from './components/common/RoleSwitcherBanner';
 import { FirebaseRulesBanner } from './components/common/FirebaseRulesBanner';
@@ -10,6 +10,7 @@ import { VerifyingScreen } from './components/auth/VerifyingScreen';
 import { UrgentNoticeModal } from './components/common/UrgentNoticeModal';
 import { UserRole } from './types';
 import { getDefaultLandingTabForRole } from './lib/roleResolution';
+import { ROLE_ALLOWED_TABS, SearchSeedProps } from './lib/globalSearch';
 import { Loader2, ShieldAlert } from 'lucide-react';
 
 // Lazy-loaded onboarding & dashboards
@@ -144,15 +145,36 @@ const AppContent: React.FC = () => {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [syllabusSubjectId, setSyllabusSubjectId] = useState<string | undefined>(undefined);
   const [allocatedCourseSubjectId, setAllocatedCourseSubjectId] = useState<string | undefined>(undefined);
+  const [moduleSearchSeed, setModuleSearchSeed] = useState<{
+    tab: NavTab;
+    query: string;
+    key: number;
+  } | null>(null);
 
-  const handleNavigate = (tab: NavTab, options?: { subjectId?: string }) => {
+  const handleNavigate = (tab: NavTab, options?: GlobalNavigateOptions) => {
     if (tab === 'syllabus') {
       setSyllabusSubjectId(options?.subjectId);
     } else if (tab === 'allocated_courses') {
       setAllocatedCourseSubjectId(options?.subjectId);
     }
+
+    if (options?.searchQuery && options.searchQuery.trim()) {
+      setModuleSearchSeed({
+        tab,
+        query: options.searchQuery.trim(),
+        key: Date.now()
+      });
+    } else if (moduleSearchSeed && moduleSearchSeed.tab !== tab) {
+      setModuleSearchSeed(null);
+    }
+
     setCurrentTab(tab);
   };
+
+  const seedProps = (tab: NavTab): SearchSeedProps =>
+    moduleSearchSeed && moduleSearchSeed.tab === tab
+      ? { initialSearchQuery: moduleSearchSeed.query, searchSeedKey: moduleSearchSeed.key }
+      : {};
 
   // 1. Direct URL Protection & Synchronization
   useEffect(() => {
@@ -199,6 +221,7 @@ const AppContent: React.FC = () => {
 
   // Reset active tab cleanly when authenticated user identity changes (prevent stale tab leakage)
   useEffect(() => {
+    setModuleSearchSeed(null);
     setCurrentTab(getDefaultLandingTabForRole(effectiveRole));
   }, [firebaseUser?.uid, actualRole]);
 
@@ -209,18 +232,7 @@ const AppContent: React.FC = () => {
       return;
     }
 
-    const roleAllowedTabs: Record<UserRole, NavTab[]> = {
-      admin: ['dashboard', 'outing-approvals', 'gate-scanner', 'complaint-desk', 'leave-approvals', 'welfare-approvals', 'classrooms', 'notes', 'syllabus', 'workload', 'departments', 'users', 'queries', 'innovation', 'mentor_insight', 'reports', 'announcements', 'lab_ops', 'profile'],
-      associate_dean: ['welfare-approvals', 'announcements', 'profile'],
-      hod: ['dashboard', 'complaint-desk', 'leave-approvals', 'welfare-approvals', 'classrooms', 'notes', 'syllabus', 'workload', 'departments', 'users', 'queries', 'innovation', 'mentor_insight', 'reports', 'announcements', 'lab_ops', 'profile'],
-      faculty: ['dashboard', 'allocated_courses', 'classrooms', 'attendance', 'marks', 'notes', 'syllabus', 'workload', 'leave-approvals', 'queries', 'innovation', 'mentor_insight', 'announcements', 'lab_ops', 'profile'],
-      lab_assistant: ['dashboard', 'allocated_courses', 'classrooms', 'attendance', 'notes', 'syllabus', 'lab_ops', 'queries', 'innovation', 'mentor_insight', 'announcements', 'profile'],
-      student: ['dashboard', 'classrooms', 'attendance', 'marks', 'notes', 'syllabus', 'outing', 'complaints', 'medical-od-leave', 'student-welfare', 'queries', 'innovation', 'mentor_insight', 'announcements', 'profile'],
-      caretaker: ['dashboard', 'outing-approvals', 'announcements', 'profile'],
-      security_guard: ['gate-scanner', 'announcements', 'profile']
-    };
-
-    const allowed = roleAllowedTabs[effectiveRole] || [];
+    const allowed = ROLE_ALLOWED_TABS[effectiveRole] || [];
     if (!allowed.includes(currentTab)) {
       if ((effectiveRole === 'admin' || effectiveRole === 'hod') && (currentTab === 'attendance' || currentTab === 'marks')) {
         setCurrentTab('reports');
@@ -307,7 +319,7 @@ const AppContent: React.FC = () => {
       case 'caretaker':
         return <CaretakerDashboard onNavigate={setCurrentTab} />;
       case 'security_guard':
-        return <GateScannerPanel />;
+        return <GateScannerPanel {...seedProps('gate-scanner')} />;
       default:
         return (
           <AccessRestrictedNotice message="Unable to resolve an authorized dashboard for this account role." />
@@ -337,16 +349,17 @@ const AppContent: React.FC = () => {
           />
         );
       case 'attendance':
-        return <AttendanceModule />;
+        return <AttendanceModule {...seedProps('attendance')} />;
       case 'marks':
         return <MarksModule />;
       case 'notes':
-        return <MasterNotesModule />;
+        return <MasterNotesModule {...seedProps('notes')} />;
       case 'syllabus':
         return (
           <SyllabusModule
             initialSubjectId={syllabusSubjectId}
             key={syllabusSubjectId || 'default-syllabus'}
+            {...seedProps('syllabus')}
           />
         );
       case 'workload':
@@ -361,9 +374,9 @@ const AppContent: React.FC = () => {
           />
         );
       case 'users':
-        return <UsersModule />;
+        return <UsersModule {...seedProps('users')} />;
       case 'queries':
-        return <QueriesModule />;
+        return <QueriesModule {...seedProps('queries')} />;
       case 'innovation':
         return <InnovationHubModule />;
       case 'reports':
@@ -374,54 +387,54 @@ const AppContent: React.FC = () => {
         }
         return <ReportsModule />;
       case 'announcements':
-        return <AnnouncementsModule />;
+        return <AnnouncementsModule {...seedProps('announcements')} />;
       case 'lab_ops':
         return <LabOperationsModule />;
       case 'mentor_insight':
         return <MentorInsightModule />;
       case 'outing':
-        return <OutingModule />;
+        return <OutingModule {...seedProps('outing')} />;
       case 'outing-approvals':
         if (effectiveRole !== 'caretaker' && actualRole !== 'admin') {
           return (
             <AccessRestrictedNotice message="Hostel Outing Approvals & Online Signature Issuance are reserved for authorized Hostel Caretakers only." />
           );
         }
-        return <CaretakerOutingPanel />;
+        return <CaretakerOutingPanel {...seedProps('outing-approvals')} />;
       case 'gate-scanner':
         if (effectiveRole !== 'security_guard' && actualRole !== 'admin') {
           return (
             <AccessRestrictedNotice message="Main Gate QR Scanner & Entry/Exit Logs are reserved for authorized Security Guards and Administrators." />
           );
         }
-        return <GateScannerPanel />;
+        return <GateScannerPanel {...seedProps('gate-scanner')} />;
       case 'complaints':
-        return <ComplaintsModule />;
+        return <ComplaintsModule {...seedProps('complaints')} />;
       case 'complaint-desk':
         if (effectiveRole !== 'admin' && effectiveRole !== 'hod') {
           return (
             <AccessRestrictedNotice message="The Campus Complaint Resolution Desk is reserved for authorized Department Heads and Institutional Administrators only." />
           );
         }
-        return <ComplaintResolutionPanel />;
+        return <ComplaintResolutionPanel {...seedProps('complaint-desk')} />;
       case 'medical-od-leave':
-        return <LeaveModule />;
+        return <LeaveModule {...seedProps('medical-od-leave')} />;
       case 'leave-approvals':
         if (effectiveRole !== 'faculty' && effectiveRole !== 'hod' && effectiveRole !== 'admin') {
           return (
             <AccessRestrictedNotice message="Medical & OD Leave Approvals are reserved for Faculty, Department Heads, and Institutional Administrators." />
           );
         }
-        return <LeaveApprovalPanel />;
+        return <LeaveApprovalPanel {...seedProps('leave-approvals')} />;
       case 'student-welfare':
-        return <WelfareProposalModule />;
+        return <WelfareProposalModule {...seedProps('student-welfare')} />;
       case 'welfare-approvals':
         if (effectiveRole !== 'associate_dean' && effectiveRole !== 'hod' && actualRole !== 'admin') {
           return (
             <AccessRestrictedNotice message="Student Welfare event approvals, budget sanctions, and campus venue scheduling are reserved for the Associate Dean (Student Welfare), HODs, and Administrators." />
           );
         }
-        return <WelfareApprovalPanel />;
+        return <WelfareApprovalPanel {...seedProps('welfare-approvals')} />;
       case 'profile':
         return <ProfileModule />;
       default:
@@ -447,7 +460,7 @@ const AppContent: React.FC = () => {
         {/* Institutional Header */}
         <Header
           currentTab={currentTab}
-          onSelectTab={(tab) => handleNavigate(tab)}
+          onSelectTab={(tab, options) => handleNavigate(tab, options)}
           onOpenAiAssistant={() => window.dispatchEvent(new Event('open-study-companion'))}
           onNavigateToProfile={() => setCurrentTab('profile')}
           onOpenMobileMenu={() => setIsMobileMenuOpen(true)}

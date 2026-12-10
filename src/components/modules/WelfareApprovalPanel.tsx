@@ -1,4 +1,7 @@
 import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { matchesSearchTokens, SearchSeedProps } from '../../lib/globalSearch';
+import { ModuleSearchInput } from '../common/ModuleSearchInput';
+import { SearchEmptyState } from '../common/SearchEmptyState';
 import {
   AlertTriangle,
   Building2,
@@ -57,7 +60,10 @@ function formatInr(amount?: number): string {
   return `₹${amount.toLocaleString('en-IN')}`;
 }
 
-export const WelfareApprovalPanel: React.FC = () => {
+export const WelfareApprovalPanel: React.FC<SearchSeedProps> = ({
+  initialSearchQuery,
+  searchSeedKey,
+}) => {
   const { currentUser, firebaseUser, actualRole, currentRole, isSimulatingRole } = useAuth();
 
   const [proposals, setProposals] = useState<WelfareEventProposal[]>([]);
@@ -70,8 +76,15 @@ export const WelfareApprovalPanel: React.FC = () => {
   const [categoryFilter, setCategoryFilter] = useState<'all' | WelfareEventCategory>('all');
   const [venueFilter, setVenueFilter] = useState<'all' | CampusVenue>('all');
   const [scheduleVenueFilter, setScheduleVenueFilter] = useState<'all' | CampusVenue>('all');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(initialSearchQuery || '');
   const deferredSearchQuery = useDeferredValue(searchQuery);
+
+  useEffect(() => {
+    if (initialSearchQuery && searchSeedKey) {
+      setSearchQuery(initialSearchQuery);
+      setStatusFilter('all');
+    }
+  }, [initialSearchQuery, searchSeedKey]);
 
   // Review Modal State
   const [reviewingProposal, setReviewingProposal] = useState<WelfareEventProposal | null>(null);
@@ -116,19 +129,19 @@ export const WelfareApprovalPanel: React.FC = () => {
   }, [proposals]);
 
   const filteredProposals = useMemo(() => {
-    const q = deferredSearchQuery.trim().toLowerCase();
     return proposals.filter((p) => {
       if (statusFilter !== 'all' && p.status !== statusFilter) return false;
       if (categoryFilter !== 'all' && p.category !== categoryFilter) return false;
       if (venueFilter !== 'all' && p.venue !== venueFilter) return false;
-      if (!q) return true;
-      return (
-        p.proposalCode.toLowerCase().includes(q) ||
-        p.eventTitle.toLowerCase().includes(q) ||
-        p.clubOrCouncilName.toLowerCase().includes(q) ||
-        p.submittedByName.toLowerCase().includes(q) ||
-        p.usn.toLowerCase().includes(q)
-      );
+      return matchesSearchTokens(deferredSearchQuery, [
+        p.proposalCode,
+        p.eventTitle,
+        p.clubOrCouncilName,
+        p.submittedByName,
+        p.usn,
+        p.venue,
+        p.category,
+      ]);
     });
   }, [proposals, statusFilter, categoryFilter, venueFilter, deferredSearchQuery]);
 
@@ -421,16 +434,12 @@ export const WelfareApprovalPanel: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-              <div className="md:col-span-6 relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search Code (WEL-...), Event Title, Club, Student, USN..."
-                  className="w-full pl-9 pr-3 py-2 text-xs bg-[#F4F8F5] border border-[#DCE8E0] rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-700"
-                />
-              </div>
+              <ModuleSearchInput
+                value={searchQuery}
+                onChange={setSearchQuery}
+                placeholder="Search Code (WEL-...), Event Title, Club, Student, USN..."
+                className="md:col-span-6"
+              />
 
               <div className="md:col-span-3">
                 <select
@@ -471,14 +480,17 @@ export const WelfareApprovalPanel: React.FC = () => {
                 Loading Student Welfare proposals...
               </div>
             ) : filteredProposals.length === 0 ? (
-              <div className="py-12 text-center space-y-2 px-4">
-                <Sparkles className="w-8 h-8 text-slate-300 mx-auto" />
-                <p className="text-xs font-semibold text-slate-600">
-                  No proposals match the current filters
-                </p>
-                <p className="text-[11px] text-slate-400">
-                  Switch status tabs or clear your search/venue filter to inspect more records.
-                </p>
+              <div className="p-6">
+                <SearchEmptyState
+                  query={searchQuery}
+                  onClear={() => {
+                    setSearchQuery('');
+                    setStatusFilter('all');
+                    setCategoryFilter('all');
+                    setVenueFilter('all');
+                  }}
+                  contextLabel="proposals"
+                />
               </div>
             ) : (
               <div className="divide-y divide-slate-100">

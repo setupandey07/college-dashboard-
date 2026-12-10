@@ -1,4 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { matchesSearchTokens, SearchSeedProps } from '../../lib/globalSearch';
+import { ModuleSearchInput } from '../common/ModuleSearchInput';
+import { SearchEmptyState } from '../common/SearchEmptyState';
 import {
   AlertTriangle,
   Building2,
@@ -113,10 +116,15 @@ function getGateStatusBadge(outing: OutingRequest) {
   };
 }
 
-export const GateScannerPanel: React.FC = () => {
+export const GateScannerPanel: React.FC<SearchSeedProps> = ({
+  initialSearchQuery,
+  searchSeedKey,
+}) => {
   const { currentUser, firebaseUser, actualRole, isSimulatingRole } = useAuth();
 
-  const [codeInput, setCodeInput] = useState('');
+  const [codeInput, setCodeInput] = useState(initialSearchQuery || '');
+  const [opsSearch, setOpsSearch] = useState('');
+  const deferredOpsSearch = useDeferredValue(opsSearch);
   const [lookingUp, setLookingUp] = useState(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [scannedOuting, setScannedOuting] = useState<OutingRequest | null>(null);
@@ -417,6 +425,43 @@ export const GateScannerPanel: React.FC = () => {
       setQuickCheckingInId(null);
     }
   };
+
+  useEffect(() => {
+    if (initialSearchQuery && searchSeedKey) {
+      setCodeInput(initialSearchQuery);
+      setOpsSearch(initialSearchQuery);
+    }
+  }, [initialSearchQuery, searchSeedKey]);
+
+  const filteredCheckedOut = useMemo(
+    () =>
+      checkedOutOutings.filter((item) =>
+        matchesSearchTokens(deferredOpsSearch, [
+          item.studentName,
+          item.usn,
+          item.passCode,
+          item.hostelBlock,
+          item.destinationCity,
+        ])
+      ),
+    [checkedOutOutings, deferredOpsSearch]
+  );
+
+  const filteredRecentLogs = useMemo(
+    () =>
+      recentLogs.filter((log) =>
+        matchesSearchTokens(deferredOpsSearch, [
+          log.gatePassCode,
+          log.studentName,
+          log.usn,
+          log.hostelBlock,
+          log.guardName,
+          log.action,
+          log.remarks,
+        ])
+      ),
+    [recentLogs, deferredOpsSearch]
+  );
 
   const kpis = useMemo(() => {
     const now = new Date();
@@ -879,7 +924,7 @@ export const GateScannerPanel: React.FC = () => {
               }`}
             >
               <LogOut className="w-3.5 h-3.5" />
-              Currently Out of Campus ({checkedOutOutings.length})
+              Currently Out of Campus ({filteredCheckedOut.length})
             </button>
             <button
               type="button"
@@ -891,9 +936,15 @@ export const GateScannerPanel: React.FC = () => {
               }`}
             >
               <ClipboardList className="w-3.5 h-3.5" />
-              Recent Gate Scan Audit Log ({recentLogs.length})
+              Recent Gate Scan Audit Log ({filteredRecentLogs.length})
             </button>
           </div>
+          <ModuleSearchInput
+            value={opsSearch}
+            onChange={setOpsSearch}
+            placeholder="Filter logs by pass code, student, USN, or guard..."
+            className="w-full sm:w-72"
+          />
         </div>
 
         {opsError && (
@@ -904,7 +955,16 @@ export const GateScannerPanel: React.FC = () => {
         )}
 
         {activeTab === 'checked_out' ? (
-          checkedOutOutings.length === 0 ? (
+          filteredCheckedOut.length === 0 ? (
+            opsSearch.trim() ? (
+              <div className="p-6">
+                <SearchEmptyState
+                  query={opsSearch}
+                  onClear={() => setOpsSearch('')}
+                  contextLabel="out-of-campus passes"
+                />
+              </div>
+            ) : (
             <div className="py-12 text-center space-y-1.5 px-4">
               <CheckCircle2 className="w-8 h-8 text-emerald-300 mx-auto" />
               <p className="text-xs font-semibold text-slate-600">No students are currently checked out of campus</p>
@@ -912,9 +972,10 @@ export const GateScannerPanel: React.FC = () => {
                 Students checked out at the main gate will appear here until their return check-in is logged.
               </p>
             </div>
+            )
           ) : (
             <div className="divide-y divide-slate-100">
-              {checkedOutOutings.map((item) => {
+              {filteredCheckedOut.map((item) => {
                 const overdue = isOutingOverdueReturn(item);
                 const win = formatOutingWindow(item);
                 return (
@@ -967,7 +1028,16 @@ export const GateScannerPanel: React.FC = () => {
               })}
             </div>
           )
-        ) : recentLogs.length === 0 ? (
+        ) : filteredRecentLogs.length === 0 ? (
+          opsSearch.trim() ? (
+            <div className="p-6">
+              <SearchEmptyState
+                query={opsSearch}
+                onClear={() => setOpsSearch('')}
+                contextLabel="gate scan logs"
+              />
+            </div>
+          ) : (
           <div className="py-12 text-center space-y-1.5 px-4">
             <ClipboardList className="w-8 h-8 text-slate-300 mx-auto" />
             <p className="text-xs font-semibold text-slate-600">No gate scan audit logs recorded yet</p>
@@ -975,6 +1045,7 @@ export const GateScannerPanel: React.FC = () => {
               Every Main Gate check-out and return check-in creates an immutable timestamped audit entry here.
             </p>
           </div>
+          )
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -990,7 +1061,7 @@ export const GateScannerPanel: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {recentLogs.map((log) => (
+                {filteredRecentLogs.map((log) => (
                   <tr key={log.id} className="hover:bg-slate-50/70">
                     <td className="py-2.5 px-4">
                       <span

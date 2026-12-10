@@ -1,4 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { matchesSearchTokens, SearchSeedProps } from '../../lib/globalSearch';
+import { ModuleSearchInput } from '../common/ModuleSearchInput';
+import { SearchEmptyState } from '../common/SearchEmptyState';
 import {
   AlertCircle,
   AlertTriangle,
@@ -68,7 +71,10 @@ function formatInr(amount?: number): string {
   return `₹${amount.toLocaleString('en-IN')}`;
 }
 
-export const WelfareProposalModule: React.FC = () => {
+export const WelfareProposalModule: React.FC<SearchSeedProps> = ({
+  initialSearchQuery,
+  searchSeedKey,
+}) => {
   const { currentUser, firebaseUser, actualRole, isSimulatingRole } = useAuth();
 
   const isRealStudentSession =
@@ -105,6 +111,15 @@ export const WelfareProposalModule: React.FC = () => {
   const [myLoading, setMyLoading] = useState(true);
   const [myError, setMyError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<FilterTab>('all');
+  const [trackerSearch, setTrackerSearch] = useState<string>(initialSearchQuery || '');
+  const deferredTrackerSearch = useDeferredValue(trackerSearch);
+
+  useEffect(() => {
+    if (initialSearchQuery && searchSeedKey) {
+      setTrackerSearch(initialSearchQuery);
+      setStatusFilter('all');
+    }
+  }, [initialSearchQuery, searchSeedKey]);
 
   const [venueBookings, setVenueBookings] = useState<WelfareEventProposal[]>([]);
   const [venueError, setVenueError] = useState<string | null>(null);
@@ -190,9 +205,18 @@ export const WelfareProposalModule: React.FC = () => {
   }, [myProposals]);
 
   const filteredProposals = useMemo(() => {
-    if (statusFilter === 'all') return myProposals;
-    return myProposals.filter((p) => p.status === statusFilter);
-  }, [myProposals, statusFilter]);
+    return myProposals.filter((p) => {
+      if (statusFilter !== 'all' && p.status !== statusFilter) return false;
+      return matchesSearchTokens(deferredTrackerSearch, [
+        p.proposalCode,
+        p.eventTitle,
+        p.clubOrCouncilName,
+        p.venue,
+        p.category,
+        p.status,
+      ]);
+    });
+  }, [myProposals, statusFilter, deferredTrackerSearch]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -620,6 +644,12 @@ export const WelfareProposalModule: React.FC = () => {
             ))}
           </div>
 
+          <ModuleSearchInput
+            value={trackerSearch}
+            onChange={setTrackerSearch}
+            placeholder="Search proposal code (WEL-...), event title, club, or venue..."
+          />
+
           {myError && (
             <div className="bg-red-50 border border-red-200 rounded-xl p-3 flex items-start gap-2 text-xs text-red-700">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -632,6 +662,16 @@ export const WelfareProposalModule: React.FC = () => {
               Loading your club proposals...
             </div>
           ) : filteredProposals.length === 0 ? (
+            trackerSearch.trim() ? (
+              <SearchEmptyState
+                query={trackerSearch}
+                onClear={() => {
+                  setTrackerSearch('');
+                  setStatusFilter('all');
+                }}
+                contextLabel="event proposals"
+              />
+            ) : (
             <div className="py-10 text-center space-y-2 border border-dashed border-slate-200 rounded-xl bg-slate-50/50 px-4">
               <Sparkles className="w-7 h-7 text-slate-300 mx-auto" />
               <p className="text-xs font-semibold text-slate-600">
@@ -641,6 +681,7 @@ export const WelfareProposalModule: React.FC = () => {
                 Submit a club event proposal on the left to request funding and book a campus venue.
               </p>
             </div>
+            )
           ) : (
             <div className="space-y-3 max-h-[680px] overflow-y-auto pr-1">
               {filteredProposals.map((item) => {

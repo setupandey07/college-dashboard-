@@ -1,4 +1,7 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { matchesSearchTokens, SearchSeedProps } from '../../lib/globalSearch';
+import { ModuleSearchInput } from '../common/ModuleSearchInput';
+import { SearchEmptyState } from '../common/SearchEmptyState';
 import {
   AlertCircle,
   AlertTriangle,
@@ -136,7 +139,10 @@ function ApprovalStepProgress({ status }: { status: LeaveRequestStatus }) {
   );
 }
 
-export const LeaveModule: React.FC = () => {
+export const LeaveModule: React.FC<SearchSeedProps> = ({
+  initialSearchQuery,
+  searchSeedKey,
+}) => {
   const { currentUser, firebaseUser, actualRole, isSimulatingRole } = useAuth();
   const { subjects } = useAcademicData();
 
@@ -169,6 +175,15 @@ export const LeaveModule: React.FC = () => {
   const [loadingLeaves, setLoadingLeaves] = useState<boolean>(false);
   const [leavesError, setLeavesError] = useState<string | null>(null);
   const [filterTab, setFilterTab] = useState<LeaveFilterTab>('all');
+  const [trackerSearch, setTrackerSearch] = useState<string>(initialSearchQuery || '');
+  const deferredTrackerSearch = useDeferredValue(trackerSearch);
+
+  useEffect(() => {
+    if (initialSearchQuery && searchSeedKey) {
+      setTrackerSearch(initialSearchQuery);
+      setFilterTab('all');
+    }
+  }, [initialSearchQuery, searchSeedKey]);
 
   useEffect(() => {
     if (!studentPhone && currentUser?.phone) {
@@ -243,9 +258,18 @@ export const LeaveModule: React.FC = () => {
   }, [leaves]);
 
   const filteredLeaves = useMemo(() => {
-    if (filterTab === 'all') return leaves;
-    return leaves.filter((l) => l.status === filterTab);
-  }, [leaves, filterTab]);
+    return leaves.filter((l) => {
+      if (filterTab !== 'all' && l.status !== filterTab) return false;
+      return matchesSearchTokens(deferredTrackerSearch, [
+        l.leaveCode,
+        l.title,
+        l.issuerOrOrganizer,
+        l.category,
+        l.status,
+        ...(l.affectedCourseCodes || []),
+      ]);
+    });
+  }, [leaves, filterTab, deferredTrackerSearch]);
 
   const approvedSummary = useMemo(() => summarizeApprovedLeaveCredits(leaves), [leaves]);
 
@@ -824,6 +848,12 @@ export const LeaveModule: React.FC = () => {
             ))}
           </div>
 
+          <ModuleSearchInput
+            value={trackerSearch}
+            onChange={setTrackerSearch}
+            placeholder="Search leave code (LVE-...), title, hospital/event, or course code..."
+          />
+
           {leavesError && (
             <div className="bg-red-50 border border-red-200 rounded-xl p-3 flex items-start gap-2 text-xs text-red-700">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -834,6 +864,16 @@ export const LeaveModule: React.FC = () => {
           {loadingLeaves ? (
             <div className="py-10 text-center text-xs text-slate-400">Loading your leave applications...</div>
           ) : filteredLeaves.length === 0 ? (
+            trackerSearch.trim() ? (
+              <SearchEmptyState
+                query={trackerSearch}
+                onClear={() => {
+                  setTrackerSearch('');
+                  setFilterTab('all');
+                }}
+                contextLabel="leave applications"
+              />
+            ) : (
             <div className="py-10 text-center space-y-2 border border-dashed border-slate-200 rounded-xl bg-slate-50/50 px-4">
               <FileCheck2 className="w-7 h-7 text-slate-300 mx-auto" />
               <p className="text-xs font-semibold text-slate-600">
@@ -845,6 +885,7 @@ export const LeaveModule: React.FC = () => {
                 Submitted applications track Faculty recommendation and final HOD/Admin approval here.
               </p>
             </div>
+            )
           ) : (
             <div className="space-y-3 max-h-[760px] overflow-y-auto pr-1">
               {filteredLeaves.map((item) => {

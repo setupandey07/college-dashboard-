@@ -1,4 +1,7 @@
 import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { matchesSearchTokens, SearchSeedProps } from '../../lib/globalSearch';
+import { ModuleSearchInput } from '../common/ModuleSearchInput';
+import { SearchEmptyState } from '../common/SearchEmptyState';
 import {
   AlertCircle,
   AlertTriangle,
@@ -74,7 +77,10 @@ function isProbablyImageUrl(url?: string): boolean {
   return /\.(png|jpe?g|webp|gif)(\?|$)/i.test(url);
 }
 
-export const LeaveApprovalPanel: React.FC = () => {
+export const LeaveApprovalPanel: React.FC<SearchSeedProps> = ({
+  initialSearchQuery,
+  searchSeedKey,
+}) => {
   const { currentUser, firebaseUser, actualRole, currentRole, isSimulatingRole } = useAuth();
   const reviewerUid = firebaseUser?.uid || '';
   const deptCode = (currentUser?.departmentCode || currentUser?.department || '')
@@ -98,8 +104,15 @@ export const LeaveApprovalPanel: React.FC = () => {
   // Filters & Search
   const [statusTab, setStatusTab] = useState<FilterStatusTab>('all');
   const [categoryFilter, setCategoryFilter] = useState<FilterCategory>('all');
-  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState<string>(initialSearchQuery || '');
   const deferredSearchQuery = useDeferredValue(searchQuery);
+
+  useEffect(() => {
+    if (initialSearchQuery && searchSeedKey) {
+      setSearchQuery(initialSearchQuery);
+      setStatusTab('all');
+    }
+  }, [initialSearchQuery, searchSeedKey]);
 
   // Modal state
   const [reviewingLeave, setReviewingLeave] = useState<StudentLeaveRequest | null>(null);
@@ -179,19 +192,18 @@ export const LeaveApprovalPanel: React.FC = () => {
   }, [leaves]);
 
   const filteredLeaves = useMemo(() => {
-    const q = deferredSearchQuery.trim().toLowerCase();
     return leaves.filter((item) => {
       if (statusTab !== 'all' && item.status !== statusTab) return false;
       if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
 
-      if (!q) return true;
-      return (
-        item.leaveCode.toLowerCase().includes(q) ||
-        item.studentName.toLowerCase().includes(q) ||
-        item.usn.toLowerCase().includes(q) ||
-        item.issuerOrOrganizer.toLowerCase().includes(q) ||
-        item.affectedCourseCodes.some((c) => c.toLowerCase().includes(q))
-      );
+      return matchesSearchTokens(deferredSearchQuery, [
+        item.leaveCode,
+        item.studentName,
+        item.usn,
+        item.issuerOrOrganizer,
+        item.title,
+        ...(item.affectedCourseCodes || []),
+      ]);
     });
   }, [leaves, statusTab, categoryFilter, deferredSearchQuery]);
 
@@ -383,16 +395,12 @@ export const LeaveApprovalPanel: React.FC = () => {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-          <div className="relative md:col-span-8">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search leaveCode, studentName, USN, hospital/organizer, or course code..."
-              className="w-full pl-9 pr-3 py-2 text-xs bg-[#F4F8F5] border border-[#DCE8E0] rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-700"
-            />
-          </div>
+          <ModuleSearchInput
+            value={searchQuery}
+            onChange={setSearchQuery}
+            placeholder="Search leaveCode, studentName, USN, hospital/organizer, or course code..."
+            className="md:col-span-8"
+          />
 
           <div className="md:col-span-4">
             <select
@@ -422,12 +430,16 @@ export const LeaveApprovalPanel: React.FC = () => {
         {loading ? (
           <div className="py-12 text-center text-xs text-slate-400">Loading leave applications...</div>
         ) : filteredLeaves.length === 0 ? (
-          <div className="py-12 text-center space-y-2 px-4">
-            <FileCheck2 className="w-8 h-8 text-slate-300 mx-auto" />
-            <p className="text-xs font-semibold text-slate-600">No leave applications match these filters</p>
-            <p className="text-[11px] text-slate-400">
-              Try changing status tabs, category filter, or search criteria.
-            </p>
+          <div className="p-6">
+            <SearchEmptyState
+              query={searchQuery}
+              onClear={() => {
+                setSearchQuery('');
+                setStatusTab('all');
+                setCategoryFilter('all');
+              }}
+              contextLabel="leave applications"
+            />
           </div>
         ) : (
           <div className="divide-y divide-slate-100">

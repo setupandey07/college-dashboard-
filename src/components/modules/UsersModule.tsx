@@ -1,4 +1,7 @@
-import React, { useCallback, useDeferredValue, useMemo, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { matchesSearchTokens, SearchSeedProps } from '../../lib/globalSearch';
+import { ModuleSearchInput } from '../common/ModuleSearchInput';
+import { SearchEmptyState } from '../common/SearchEmptyState';
 import {
   Users,
   Search,
@@ -36,7 +39,7 @@ import {
   isValid10DigitPhone
 } from '../../lib/phoneValidation';
 
-export const UsersModule: React.FC = () => {
+export const UsersModule: React.FC<SearchSeedProps> = ({ initialSearchQuery, searchSeedKey }) => {
   const { currentUser, currentRole } = useAuth();
   const {
     users,
@@ -53,8 +56,14 @@ export const UsersModule: React.FC = () => {
     assignFacultySubjects
   } = useAcademicData();
   const [roleFilter, setRoleFilter] = useState<string>('all');
-  const [search, setSearch] = useState<string>('');
+  const [search, setSearch] = useState<string>(initialSearchQuery || '');
   const deferredSearch = useDeferredValue(search);
+
+  useEffect(() => {
+    if (initialSearchQuery && searchSeedKey) {
+      setSearch(initialSearchQuery);
+    }
+  }, [initialSearchQuery, searchSeedKey]);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [isPurging, setIsPurging] = useState(false);
@@ -283,13 +292,7 @@ export const UsersModule: React.FC = () => {
         }
         const matchesRole = roleFilter === 'all' || u.role === roleFilter;
         if (!matchesRole) return false;
-        if (!q) return true;
-        return (
-          u.name.toLowerCase().includes(q) ||
-          u.email.toLowerCase().includes(q) ||
-          (u.regId && u.regId.toLowerCase().includes(q)) ||
-          (u.department && u.department.toLowerCase().includes(q))
-        );
+        return matchesSearchTokens(deferredSearch, [u.name, u.email, u.regId, u.department, u.departmentCode, u.role]);
       })
       .sort((a, b) => {
         // Sort students by official roll number / USN
@@ -475,16 +478,12 @@ export const UsersModule: React.FC = () => {
 
       {/* Filter and Search */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-3.5 rounded-2xl border border-[#D9E6DE] text-xs shadow-xs">
-        <div className="relative flex-1 max-w-md">
-          <Search className="w-3.5 h-3.5 text-[#6F8B7F] absolute left-3 top-3" />
-          <input
-            type="text"
-            placeholder="Search by name, email, Roll No / USN, department..."
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            className="w-full text-xs pl-9 pr-3 py-2 rounded-xl border border-[#D9E6DE] bg-[#F4F8F6] text-[#14382C] placeholder-[#6F8B7F] focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#1B8B67]"
-          />
-        </div>
+        <ModuleSearchInput
+          value={search}
+          onChange={setSearch}
+          placeholder="Search by name, email, Roll No / USN, department..."
+          className="flex-1 max-w-md"
+        />
 
         <div className="flex flex-wrap items-center gap-1 text-xs">
           <span className="text-[#527568] font-bold mr-1">Role:</span>
@@ -528,10 +527,14 @@ export const UsersModule: React.FC = () => {
           </button>
         </div>
       ) : filteredUsers.length === 0 ? (
-        <div className="bg-white rounded-lg border border-[#E2E8F0] p-8 text-center text-xs text-slate-500 shadow-2xs">
-          <Users className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-          No institutional members match your search criteria.
-        </div>
+        <SearchEmptyState
+          query={search}
+          onClear={() => {
+            setSearch('');
+            setRoleFilter('all');
+          }}
+          contextLabel="institutional members"
+        />
       ) : (
         <div className="bg-white rounded-lg border border-[#E2E8F0] shadow-2xs overflow-hidden">
           <div className="overflow-x-auto">

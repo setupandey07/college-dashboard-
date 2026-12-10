@@ -1,4 +1,7 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useDeferredValue } from 'react';
+import { matchesSearchTokens, SearchSeedProps } from '../../lib/globalSearch';
+import { ModuleSearchInput } from '../common/ModuleSearchInput';
+import { SearchEmptyState } from '../common/SearchEmptyState';
 import {
   BookOpenCheck,
   CheckCircle2,
@@ -85,12 +88,17 @@ function getFileIcon(fileName?: string, fileType?: string) {
   return <FileText className="w-4 h-4 text-slate-500" />;
 }
 
-interface SyllabusModuleProps {
+interface SyllabusModuleProps extends SearchSeedProps {
   initialSubjectId?: string;
   initialDept?: string;
 }
 
-export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId, initialDept }) => {
+export const SyllabusModule: React.FC<SyllabusModuleProps> = ({
+  initialSubjectId,
+  initialDept,
+  initialSearchQuery,
+  searchSeedKey
+}) => {
   const { currentRole, actualRole, currentUser } = useAuth();
   const {
     subjects,
@@ -219,7 +227,15 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
   );
   const [filterSem, setFilterSem] = useState<string>('all');
   const [filterSection, setFilterSection] = useState<string>('all');
-  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState<string>(initialSearchQuery || '');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+
+  useEffect(() => {
+    if (initialSearchQuery && searchSeedKey) {
+      setSearchQuery(initialSearchQuery);
+      setFilterDept('all');
+    }
+  }, [initialSearchQuery, searchSeedKey]);
 
   // Keep HOD strictly locked to their department code
   useEffect(() => {
@@ -342,10 +358,13 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
     const normSubSec = (sub.section || '').replace(/^Section\s+/i, '').trim().toUpperCase();
     const matchSection = filterSection === 'all' || normSubSec === normFilterSec;
 
-    const matchSearch = !searchQuery.trim() ||
-      (sub.code || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (sub.name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (sub.description && sub.description.toLowerCase().includes(searchQuery.toLowerCase()));
+    const matchSearch = matchesSearchTokens(deferredSearchQuery, [
+      sub.code,
+      sub.name,
+      sub.description,
+      sub.departmentCode,
+      sub.facultyName
+    ]);
 
     return matchDept && matchSem && matchYear && matchSection && matchSearch;
   });
@@ -400,7 +419,7 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
     } else {
       setSelectedSubjectId(null);
     }
-  }, [accessibleSubjects, filterDept, filterSem, filterSection, searchQuery, derivedYear]);
+  }, [accessibleSubjects, filterDept, filterSem, filterSection, deferredSearchQuery, derivedYear]);
 
   const activeSubject = accessibleSubjects.find(s => s.id === selectedSubjectId) || matchingSubjects[0] || null;
 
@@ -1188,16 +1207,11 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
           {/* 4. Subject Search Input */}
           <div>
             <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Search Subject</label>
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
-              <input
-                type="text"
-                placeholder="Code or title..."
-                value={searchQuery}
-                onChange={e => setSearchQuery(e.target.value)}
-                className="w-full text-xs pl-8 pr-2 py-1.5 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white focus:ring-1 focus:ring-[#4F46E5]"
-              />
-            </div>
+            <ModuleSearchInput
+              value={searchQuery}
+              onChange={setSearchQuery}
+              placeholder="Code or title..."
+            />
           </div>
         </div>
       </div>
@@ -1228,25 +1242,16 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({ initialSubjectId
           )}
         </div>
       ) : matchingSubjects.length === 0 ? (
-        /* Empty State: Filters Returned 0 Matches */
-        <div className="bg-white rounded-lg border border-[#E2E8F0] p-10 text-center shadow-xs">
-          <AlertCircle className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-          <h3 className="text-sm font-bold text-[#0F172A]">No Subjects Match Filter Criteria</h3>
-          <p className="text-xs text-slate-500 max-w-md mx-auto mt-1 leading-relaxed mb-4">
-            No course subjects found matching your selected department, semester, section, or search query.
-          </p>
-          <button
-            onClick={() => {
-              setFilterDept('all');
-              setFilterSem('all');
-              setFilterSection('all');
-              setSearchQuery('');
-            }}
-            className="px-3.5 py-1.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-xs cursor-pointer"
-          >
-            Clear Filter Controls
-          </button>
-        </div>
+        <SearchEmptyState
+          query={searchQuery}
+          onClear={() => {
+            setFilterDept('all');
+            setFilterSem('all');
+            setFilterSection('all');
+            setSearchQuery('');
+          }}
+          contextLabel="course subjects"
+        />
       ) : (
         /* Active View: Subject Selector Tabs & Full Syllabus Builder */
         <div className="space-y-5">
