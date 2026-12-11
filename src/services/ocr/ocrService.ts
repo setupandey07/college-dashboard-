@@ -1,6 +1,6 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { createWorker, PSM, type Worker as TesseractWorker } from 'tesseract.js';
+import { createWorker, OEM, PSM, type Worker as TesseractWorker } from 'tesseract.js';
 import type { MasterNote } from '../../types';
 import { getAcademicDownloadUrl } from '../storage/supabaseStorage';
 import { callOcrChunksApi, invalidateNoteChunkCache } from '../firestore/noteChunks';
@@ -83,6 +83,25 @@ function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) {
     throw createAbortError();
   }
+}
+
+function extractOcrErrorMessage(err: unknown): string {
+  let raw = '';
+  if (typeof err === 'string') {
+    raw = err;
+  } else if (err instanceof Error) {
+    raw = err.message;
+  } else if (err && typeof (err as { message?: unknown }).message === 'string') {
+    raw = (err as { message: string }).message;
+  }
+
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return 'OCR processing failed.';
+  }
+
+  // Strip query strings from any URLs in error messages so signed tokens aren't persisted.
+  return trimmed.replace(/(https?:\/\/[^\s?#]+)\?[^\s#]*/gi, '$1?[redacted]').slice(0, 500);
 }
 
 export function splitTextIntoChunks(
@@ -339,7 +358,12 @@ export async function extractDocumentPages({
 
   const getTesseractWorker = async (): Promise<TesseractWorker> => {
     if (!tesseractWorker) {
-      const worker = await createWorker(language);
+      const worker = await createWorker(language, OEM.LSTM_ONLY, {
+        workerBlobURL: false,
+        workerPath: '/tesseract/worker.min.js',
+        corePath: '/tesseract/core',
+        langPath: '/tesseract/lang',
+      });
       await worker.setParameters({
         tessedit_pageseg_mode: PSM.AUTO,
         preserve_interword_spaces: '1',
@@ -588,18 +612,22 @@ export async function runNoteOcr({
 
     invalidateNoteChunkCache(note.id);
   } catch (err: any) {
+    const isAbort = err?.name === 'AbortError' || signal?.aborted;
+    const errorMessage = isAbort ? '' : extractOcrErrorMessage(err);
     if (runStarted) {
-      const isAbort = err?.name === 'AbortError' || signal?.aborted;
       try {
         await callOcrChunksApi({
           action: 'abort',
           noteId: note.id,
           ocrRunId,
-          errorMessage: isAbort ? '' : err?.message || 'OCR processing failed.',
+          errorMessage,
         });
       } catch (abortErr) {
         console.warn('[runNoteOcr] Cleanup abort failed:', abortErr);
       }
+    }
+    if (!isAbort && typeof err === 'string') {
+      throw new Error(errorMessage);
     }
     throw err;
   }
