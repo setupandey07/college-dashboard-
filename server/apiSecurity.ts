@@ -309,10 +309,44 @@ export async function executeSecuredSyllabusExtraction(
     };
   }
 
+function decodeJwtClaimsForDiagnostics(token: string): {
+  aud?: string;
+  iss?: string;
+  exp?: number;
+  iat?: number;
+} {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return {};
+    const payloadJson = Buffer.from(parts[1], 'base64url').toString('utf8');
+    const parsed = JSON.parse(payloadJson);
+    return {
+      aud: typeof parsed?.aud === 'string' ? parsed.aud : undefined,
+      iss: typeof parsed?.iss === 'string' ? parsed.iss : undefined,
+      exp: typeof parsed?.exp === 'number' ? parsed.exp : undefined,
+      iat: typeof parsed?.iat === 'number' ? parsed.iat : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
   let decodedToken: DecodedIdToken;
   try {
     decodedToken = await services.verifyIdToken(bearerToken, true);
-  } catch {
+  } catch (err: any) {
+    const claims = decodeJwtClaimsForDiagnostics(bearerToken);
+    console.warn('[APISecurity] verifyIdToken failed:', {
+      code: typeof err?.code === 'string' ? err.code : 'unknown',
+      message: typeof err?.message === 'string' ? err.message.slice(0, 250) : 'Unknown verification error',
+      tokenAud: claims.aud,
+      tokenIss: claims.iss,
+      tokenExpired: typeof claims.exp === 'number' ? claims.exp * 1000 < Date.now() : undefined,
+      expectedProjectId:
+        (deps.env || process.env).FIREBASE_PROJECT_ID ||
+        (deps.env || process.env).VITE_FIREBASE_PROJECT_ID ||
+        readDefaultProjectId(),
+    });
     return {
       statusCode: 401,
       body: { ok: false, error: 'Invalid, expired, or revoked authentication session.' }
