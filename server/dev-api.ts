@@ -3,12 +3,12 @@ import dotenv from "dotenv";
 dotenv.config({ path: ".env.local" });
 
 import express, { type NextFunction, type Request, type Response } from "express";
-import understandDocumentHandler from "../api/ai/understand-document";
-import ocrChunksHandler from "../api/notes/ocr-chunks";
-import cleanupObjectHandler from "../api/storage/cleanup-object";
-import downloadUrlHandler from "../api/storage/download-url";
-import uploadUrlHandler from "../api/storage/upload-url";
-import syllabusPublishHandler from "../api/syllabus/publish";
+import understandDocumentHandler from "../api/ai/understand-document.ts";
+import ocrChunksHandler from "../api/notes/ocr-chunks.ts";
+import cleanupObjectHandler from "../api/storage/cleanup-object.ts";
+import downloadUrlHandler from "../api/storage/download-url.ts";
+import uploadUrlHandler from "../api/storage/upload-url.ts";
+import syllabusPublishHandler from "../api/syllabus/publish.ts";
 
 if (process.env.NODE_ENV === "production" || process.env.VERCEL === "1") {
   throw new Error("server/dev-api.ts must never run in production.");

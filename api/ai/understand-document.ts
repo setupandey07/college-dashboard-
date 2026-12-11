@@ -1,6 +1,6 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { GoogleGenAI } from "@google/genai";
-import { HttpAuthError, verifyAcademicUser } from "../_lib/authProfile";
+import { HttpAuthError, verifyAcademicUser } from "../_lib/authProfile.ts";
 
 const MAX_PAGES_PER_BATCH = 8;
 const MAX_TOTAL_CHARS_PER_BATCH = 45000;

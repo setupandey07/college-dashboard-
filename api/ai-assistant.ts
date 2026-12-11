@@ -1,5 +1,5 @@
-import { extractClientIp } from '../server/apiSecurity';
-import { executeSecuredAiAssistant, MAX_AI_ASSISTANT_PAYLOAD_BYTES } from '../server/aiAssistant';
+import { extractClientIp } from '../server/apiSecurity.ts';
+import { executeSecuredAiAssistant, MAX_AI_ASSISTANT_PAYLOAD_BYTES } from '../server/aiAssistant.ts';
 
 export const config = {
   api: {

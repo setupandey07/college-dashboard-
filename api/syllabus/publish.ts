@@ -5,8 +5,8 @@ import {
   HttpAuthError,
   verifyAcademicUser,
   type AuthenticatedAcademicUser,
-} from "../_lib/authProfile";
-import { adminDb } from "../_lib/firebaseAdmin";
+} from "../_lib/authProfile.ts";
+import { adminDb } from "../_lib/firebaseAdmin.ts";
 
 function normalize(val: unknown): string {
   return typeof val === "string" ? val.trim().toUpperCase() : "";

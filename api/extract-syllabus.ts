@@ -2,7 +2,7 @@ import {
   executeSecuredSyllabusExtraction,
   extractClientIp,
   MAX_JSON_PAYLOAD_BYTES
-} from '../server/apiSecurity';
+} from '../server/apiSecurity.ts';
 
 export const config = {
   api: {

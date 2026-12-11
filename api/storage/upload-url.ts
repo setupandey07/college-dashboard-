@@ -1,8 +1,8 @@
 
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { randomUUID } from "node:crypto";
-import { HttpAuthError, verifyAcademicUser } from "../_lib/authProfile";
-import { supabaseAdmin } from "../_lib/supabaseAdmin";
+import { HttpAuthError, verifyAcademicUser } from "../_lib/authProfile.ts";
+import { supabaseAdmin } from "../_lib/supabaseAdmin.ts";
 
 const BUCKET = "academic-notes";
 

@@ -1,5 +1,5 @@
 import type { VercelRequest } from "@vercel/node";
-import { adminAuth, adminDb } from "./firebaseAdmin";
+import { adminAuth, adminDb } from "./firebaseAdmin.ts";
 
 export interface AuthenticatedAcademicUser {
   uid: string;

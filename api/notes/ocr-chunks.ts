@@ -1,6 +1,6 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { HttpAuthError, verifyAcademicUser, type AuthenticatedAcademicUser } from "../_lib/authProfile";
-import { adminDb } from "../_lib/firebaseAdmin";
+import { HttpAuthError, verifyAcademicUser, type AuthenticatedAcademicUser } from "../_lib/authProfile.ts";
+import { adminDb } from "../_lib/firebaseAdmin.ts";
 
 const STALE_PROCESSING_MS = 10 * 60 * 1000;
 const BATCH_LIMIT = 400;

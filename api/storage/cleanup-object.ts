@@ -1,7 +1,7 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { HttpAuthError, verifyAcademicUser } from "../_lib/authProfile";
-import { adminDb } from "../_lib/firebaseAdmin";
-import { supabaseAdmin } from "../_lib/supabaseAdmin";
+import { HttpAuthError, verifyAcademicUser } from "../_lib/authProfile.ts";
+import { adminDb } from "../_lib/firebaseAdmin.ts";
+import { supabaseAdmin } from "../_lib/supabaseAdmin.ts";
 
 const BUCKET = "academic-notes";
 
