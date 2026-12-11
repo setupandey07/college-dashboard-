@@ -435,7 +435,11 @@ export const MasterNotesModule: React.FC<SearchSeedProps> = ({
     setEditingNote(null);
     setFormTitle('');
     setFormDescription('');
-    setFormDeptCode(isHod ? userDeptCode : (departments[0]?.code || 'EEE'));
+    setFormDeptCode(
+      (isHod || isFaculty) && userDeptCode
+        ? userDeptCode
+        : (departments[0]?.code || 'EEE')
+    );
     setFormBatch(batches[0]?.name || '2026 Batch');
     setFormYear(2);
     setFormSemester(3);

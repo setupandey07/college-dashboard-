@@ -20,6 +20,10 @@ function sanitizeFileName(name: string): string {
     .slice(-120);
 }
 
+function normalizeDept(value: unknown): string {
+  return typeof value === "string" ? value.trim().toUpperCase() : "";
+}
+
 export default async function handler(
   req: VercelRequest,
   res: VercelResponse
@@ -56,11 +60,16 @@ export default async function handler(
       return res.status(400).json({ error: "Unsupported file type" });
     }
 
+    const normalizedRequestedDept = normalizeDept(departmentCode);
+    const normalizedProfileDepts = [
+      normalizeDept(profile.departmentCode),
+      normalizeDept(profile.department),
+    ].filter(Boolean);
+
     // HODs can upload only for their own department.
     if (
       profile.role === "hod" &&
-      departmentCode !== profile.departmentCode &&
-      departmentCode !== profile.department
+      (!normalizedRequestedDept || !normalizedProfileDepts.includes(normalizedRequestedDept))
     ) {
       return res.status(403).json({
         error: "HODs can upload notes only for their own department",
@@ -70,8 +79,7 @@ export default async function handler(
     // Faculty uploads are restricted to their assigned department.
     if (
       profile.role === "faculty" &&
-      departmentCode !== profile.departmentCode &&
-      departmentCode !== profile.department
+      (!normalizedRequestedDept || !normalizedProfileDepts.includes(normalizedRequestedDept))
     ) {
       return res.status(403).json({
         error: "You can upload notes only for your department",
