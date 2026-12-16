@@ -30,6 +30,7 @@ import { useAcademicData } from '../../context/AcademicDataContext';
 import { useAuth } from '../../context/AuthContext';
 import { AcademicSection } from '../../services/firestore/sections';
 import { DepartmentInfo, Subject, UserProfile } from '../../types';
+import { safeYearNumberFromAcademicYear } from '../../lib/userNormalization';
 import {
   ClassTimetable,
   TimetableCell,
@@ -100,9 +101,7 @@ export const ClassDetailsModule: React.FC<ClassDetailsModuleProps> = ({
     if (!stuDeptCode || stuDeptCode !== secDeptCode) return false;
 
     const stuSem = Number(currentUser?.semester) || 0;
-    const stuYear = currentUser?.currentAcademicYear
-      ? Number(currentUser.currentAcademicYear.charAt(0))
-      : (stuSem > 0 ? Math.ceil(stuSem / 2) : 0);
+    const stuYear = safeYearNumberFromAcademicYear(currentUser?.currentAcademicYear, stuSem);
     if (stuYear > 0 && section.yearNumber && stuYear !== section.yearNumber) return false;
 
     const stuSec = (currentUser?.section || '').replace(/^Section\s+/i, '').trim().toUpperCase();

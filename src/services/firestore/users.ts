@@ -18,6 +18,7 @@ import { handleFirestoreError, OperationType } from '../../lib/errors';
 import { logAuditEvent } from './auditLogs';
 import { assertValidPhoneNumber, isValid10DigitPhone } from '../../lib/phoneValidation';
 import { isAuthorizedDevAdminIdentity } from '../../lib/authHelpers';
+import { normalizeUserRecord } from '../../lib/userNormalization';
 
 const COLLECTION = 'users';
 
@@ -29,10 +30,9 @@ export function subscribeUsers(
   return onSnapshot(
     colRef,
     (snapshot) => {
-      const usersList = snapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data()
-      })) as UserProfile[];
+      const usersList = snapshot.docs.map(doc =>
+        normalizeUserRecord(doc.id, doc.data() as Record<string, any>)
+      );
       onData(usersList);
     },
     (error) => {
@@ -50,7 +50,7 @@ export async function getUserById(userId: string): Promise<UserProfile | null> {
     const docRef = doc(db, COLLECTION, userId);
     const snap = await getDoc(docRef);
     if (!snap.exists()) return null;
-    return { id: snap.id, ...snap.data() } as UserProfile;
+    return normalizeUserRecord(snap.id, snap.data() as Record<string, any>);
   } catch (error) {
     console.warn(`[getUserById] Notice for ${userId}:`, error);
     return null;
@@ -84,7 +84,7 @@ export async function fetchUserDocWithRetry(
   return {
     exists: true,
     id: snap.id,
-    data: { id: snap.id, ...snap.data() } as UserProfile & Record<string, any>,
+    data: normalizeUserRecord(snap.id, snap.data() as Record<string, any>),
   };
 }
 
@@ -102,14 +102,14 @@ export async function getUserByExactEmailStrict(
     const snap = await getDocs(q);
     if (!snap.empty) {
       const d = snap.docs[0];
-      return { id: d.id, ...d.data() } as UserProfile & Record<string, any>;
+      return normalizeUserRecord(d.id, d.data() as Record<string, any>);
     }
     const allSnap = await getDocs(collection(db, COLLECTION));
     const matchedDoc = allSnap.docs.find(
       (d) => String(d.data()?.email || '').trim().toLowerCase() === normEmail
     );
     if (!matchedDoc) return null;
-    return { id: matchedDoc.id, ...matchedDoc.data() } as UserProfile & Record<string, any>;
+    return normalizeUserRecord(matchedDoc.id, matchedDoc.data() as Record<string, any>);
   });
 }
 
@@ -121,7 +121,7 @@ export async function getUserByExactEmail(email: string): Promise<UserProfile | 
     const snap = await getDocs(q);
     if (!snap.empty) {
       const d = snap.docs[0];
-      return { id: d.id, ...d.data() } as UserProfile;
+      return normalizeUserRecord(d.id, d.data() as Record<string, any>);
     }
     // Check all documents for case-insensitive match
     const allUsers = await getUsers();
@@ -185,10 +185,9 @@ export async function getUsers(): Promise<UserProfile[]> {
   try {
     const snapshot = await getDocs(collection(db, COLLECTION));
     if (snapshot.empty) return [];
-    return snapshot.docs.map(doc => ({
-      id: doc.id,
-      ...doc.data()
-    })) as UserProfile[];
+    return snapshot.docs.map(doc =>
+      normalizeUserRecord(doc.id, doc.data() as Record<string, any>)
+    );
   } catch (error) {
     console.warn('[getUsers] Database access notice:', error);
     return [];

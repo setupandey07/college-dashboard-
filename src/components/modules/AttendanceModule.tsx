@@ -48,6 +48,7 @@ import {
   getStudentPersonalAttendanceHistory
 } from '../../lib/attendanceCalculations';
 import { getSectionAssignedSubjects } from '../../lib/subjectSync';
+import { safeYearNumberFromAcademicYear } from '../../lib/userNormalization';
 import {
   TimetableDay,
   TimetableSlotConfig,
@@ -204,9 +205,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   const studentSem = Number(currentUser?.semester) || 0;
   const studentSec = (currentUser?.section || '').trim();
   const normalizedSec = studentSec.replace(/^Section\s+/i, '').trim().toUpperCase();
-  const stuYear = studentSem > 0
-    ? Math.ceil(studentSem / 2)
-    : (currentUser?.currentAcademicYear ? Number(currentUser.currentAcademicYear.charAt(0)) : 1);
+  const stuYear = safeYearNumberFromAcademicYear(currentUser?.currentAcademicYear, studentSem);
 
   // Student Section
   const mySection = useMemo(() => {
@@ -2016,7 +2015,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                 >
                   {availableSubjects.map(s => (
                     <option key={s.id} value={s.id}>
-                      {s.code} - {s.name} ({s.year ? `${s.year}yr ` : ''}{s.section ? (s.section.startsWith('Section') ? s.section : `Section ${s.section}`) : 'All Sections'}) [{s.type.toUpperCase()}]
+                      {s.code} - {s.name} ({s.year ? `${s.year}yr ` : ''}{s.section ? (s.section.startsWith('Section') ? s.section : `Section ${s.section}`) : 'All Sections'}) [{(s.type || 'theory').toUpperCase()}]
                     </option>
                   ))}
                 </select>

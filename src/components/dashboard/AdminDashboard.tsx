@@ -87,33 +87,36 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
 
   // Dynamic helper counts for department summary table
   const getDeptFacultyCount = (deptCode: string, deptName: string) => {
+    const codeLower = (deptCode || '').toLowerCase();
+    const nameLower = (deptName || '').toLowerCase();
     return users.filter(
       u =>
         u.status !== 'inactive' &&
         (u.role === 'faculty' || u.role === 'hod') &&
-        (u.departmentCode?.toLowerCase() === deptCode.toLowerCase() ||
-          u.department?.toLowerCase() === deptName.toLowerCase())
+        ((codeLower && (u.departmentCode || '').toLowerCase() === codeLower) ||
+          (nameLower && (u.department || '').toLowerCase() === nameLower))
     ).length;
   };
 
   const getDeptStudentCount = (deptCode: string, deptName: string) => {
-    const cUpper = deptCode.toUpperCase().trim();
-    const nLower = deptName.toLowerCase().trim();
+    const cUpper = (deptCode || '').toUpperCase().trim();
+    const nLower = (deptName || '').toLowerCase().trim();
     return allUnifiedStudents.filter(st => {
       const stCode = (st.departmentCode || '').toUpperCase().trim();
       const stName = (st.departmentName || '').toLowerCase().trim();
       return (
-        stCode === cUpper ||
+        (cUpper && stCode === cUpper) ||
         (nLower && (stName.includes(nLower) || nLower.includes(stName)))
       );
     }).length;
   };
 
   const getDeptClassCount = (deptCode: string, deptId: string) => {
+    const cUpper = (deptCode || '').toUpperCase();
     return sections.filter(
       s =>
         s.status !== 'inactive' &&
-        (s.departmentCode?.toUpperCase() === deptCode.toUpperCase() || s.departmentId === deptId)
+        ((cUpper && (s.departmentCode || '').toUpperCase() === cUpper) || (deptId && s.departmentId === deptId))
     ).length;
   };
 

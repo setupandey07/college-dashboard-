@@ -36,6 +36,37 @@ export interface StudentRecord {
 
 const COLLECTION = 'students';
 
+function normalizeStudentDoc(docId: string, rawData: Record<string, any> | null | undefined): StudentRecord {
+  const raw = rawData && typeof rawData === 'object' ? rawData : {};
+  const id = String(docId || raw.id || '').trim();
+  const userId = String(raw.userId || id).trim();
+  const roll = String(raw.rollNumber || raw.registrationNumber || '').trim();
+  const reg = String(raw.registrationNumber || raw.rollNumber || '').trim();
+  const email = typeof raw.email === 'string' ? raw.email.trim().toLowerCase() : '';
+  const name =
+    (typeof raw.name === 'string' && raw.name.trim()) ||
+    (roll ? `Student (${roll})` : 'Enrolled Student');
+  const sem = Number(raw.semester) || 0;
+  const yr = Number(raw.year) || (sem > 0 ? Math.ceil(sem / 2) : 0);
+
+  return {
+    ...(raw as Record<string, any>),
+    id,
+    userId,
+    name,
+    email,
+    rollNumber: roll,
+    registrationNumber: reg,
+    departmentId: typeof raw.departmentId === 'string' ? raw.departmentId.trim() : '',
+    departmentName: typeof raw.departmentName === 'string' ? raw.departmentName.trim() : '',
+    year: yr,
+    section: typeof raw.section === 'string' ? raw.section.trim() : '',
+    semester: sem,
+    admissionYear: Number(raw.admissionYear) || new Date().getFullYear(),
+    status: raw.status === 'inactive' ? 'inactive' : 'active'
+  } as StudentRecord;
+}
+
 export function subscribeStudents(
   onData: (students: StudentRecord[]) => void,
   onError?: (err: Error) => void
@@ -44,10 +75,9 @@ export function subscribeStudents(
   return onSnapshot(
     colRef,
     (snapshot) => {
-      const records = snapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data()
-      })) as StudentRecord[];
+      const records = snapshot.docs.map(doc =>
+        normalizeStudentDoc(doc.id, doc.data() as Record<string, any>)
+      );
       onData(records);
     },
     (error) => {
@@ -68,7 +98,7 @@ export async function getStudentByExactEmail(email: string): Promise<StudentReco
     const snap = await getDocs(q);
     if (!snap.empty) {
       const d = snap.docs[0];
-      return { id: d.id, ...d.data() } as StudentRecord;
+      return normalizeStudentDoc(d.id, d.data() as Record<string, any>);
     }
     // Also check case-insensitive match
     const all = await getStudents();
@@ -90,13 +120,13 @@ export async function getStudentByExactEmailStrict(
     if (cleanUid) {
       const byId = await getDoc(doc(db, COLLECTION, cleanUid));
       if (byId.exists()) {
-        return { id: byId.id, ...byId.data() } as StudentRecord;
+        return normalizeStudentDoc(byId.id, byId.data() as Record<string, any>);
       }
       const qUid = query(collection(db, COLLECTION), where('userId', '==', cleanUid));
       const uidSnap = await getDocs(qUid);
       if (!uidSnap.empty) {
         const d = uidSnap.docs[0];
-        return { id: d.id, ...d.data() } as StudentRecord;
+        return normalizeStudentDoc(d.id, d.data() as Record<string, any>);
       }
     }
     if (!normEmail) return null;
@@ -104,7 +134,7 @@ export async function getStudentByExactEmailStrict(
     const snap = await getDocs(q);
     if (!snap.empty) {
       const d = snap.docs[0];
-      return { id: d.id, ...d.data() } as StudentRecord;
+      return normalizeStudentDoc(d.id, d.data() as Record<string, any>);
     }
     return null;
   };
@@ -120,10 +150,9 @@ export async function getStudentByExactEmailStrict(
 export async function getStudents(): Promise<StudentRecord[]> {
   try {
     const snapshot = await getDocs(collection(db, COLLECTION));
-    return snapshot.docs.map(doc => ({
-      id: doc.id,
-      ...doc.data()
-    })) as StudentRecord[];
+    return snapshot.docs.map(doc =>
+      normalizeStudentDoc(doc.id, doc.data() as Record<string, any>)
+    );
   } catch (error) {
     console.warn('[getStudents] fallback to empty:', error);
     return [];

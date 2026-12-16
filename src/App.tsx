@@ -5,6 +5,7 @@ import { GlobalNavigateOptions, Header } from './components/layout/Header';
 import { Sidebar, NavTab } from './components/layout/Sidebar';
 import { RoleSwitcherBanner } from './components/common/RoleSwitcherBanner';
 import { FirebaseRulesBanner } from './components/common/FirebaseRulesBanner';
+import { AppErrorBoundary } from './components/common/AppErrorBoundary';
 import { LoginPage } from './components/auth/LoginPage';
 import { VerifyingScreen } from './components/auth/VerifyingScreen';
 import { UrgentNoticeModal } from './components/common/UrgentNoticeModal';
@@ -403,6 +404,11 @@ const AppContent: React.FC = () => {
           />
         );
       case 'users':
+        if (effectiveRole !== 'admin' && effectiveRole !== 'hod') {
+          return (
+            <AccessRestrictedNotice message="Users & Student Identity Directory is reserved for Department Heads and Institutional Administrators only." />
+          );
+        }
         return <UsersModule {...seedProps('users')} />;
       case 'queries':
         return <QueriesModule {...seedProps('queries')} />;
@@ -503,9 +509,15 @@ const AppContent: React.FC = () => {
         {/* Dynamic Page Content */}
         <main className="flex-1 p-4 sm:p-6 lg:p-7 max-w-7xl w-full mx-auto">
           <FirebaseRulesBanner />
-          <Suspense fallback={<ModuleLoadingFallback />}>
-            {renderContent()}
-          </Suspense>
+          <AppErrorBoundary
+            key={`${effectiveRole || 'anon'}-${currentTab}`}
+            scopeLabel={currentTab}
+            onReset={() => setCurrentTab(getDefaultLandingTabForRole(effectiveRole))}
+          >
+            <Suspense fallback={<ModuleLoadingFallback />}>
+              {renderContent()}
+            </Suspense>
+          </AppErrorBoundary>
         </main>
       </div>
 
@@ -525,10 +537,12 @@ const AppContent: React.FC = () => {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <AcademicDataProvider>
-        <AppContent />
-      </AcademicDataProvider>
-    </AuthProvider>
+    <AppErrorBoundary scopeLabel="AcademicCore" fullScreen resetLabel="Reload Application">
+      <AuthProvider>
+        <AcademicDataProvider>
+          <AppContent />
+        </AcademicDataProvider>
+      </AuthProvider>
+    </AppErrorBoundary>
   );
 }

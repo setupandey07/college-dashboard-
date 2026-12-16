@@ -1,5 +1,6 @@
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { matchesSearchTokens, SearchSeedProps } from '../../lib/globalSearch';
+import { formatRoleLabel, getSafeInitials } from '../../lib/userNormalization';
 import { ModuleSearchInput } from '../common/ModuleSearchInput';
 import { SearchEmptyState } from '../common/SearchEmptyState';
 import {
@@ -310,17 +311,11 @@ export const UsersModule: React.FC<SearchSeedProps> = ({ initialSearchQuery, sea
         }
         if (a.role === 'student') return 1;
         if (b.role === 'student') return -1;
-        return a.name.localeCompare(b.name);
+        return (a.name || '').localeCompare(b.name || '');
       });
   }, [users, currentRole, isUserInHodDept, roleFilter, deferredSearch]);
 
-  const getInitials = (name: string) => {
-    const parts = name.replace(/^Dr\.\s*|^Prof\.\s*|^Mr\.\s*/i, '').trim().split(' ');
-    if (parts.length >= 2) {
-      return (parts[0][0] + parts[1][0]).toUpperCase();
-    }
-    return (name[0] + (name[1] || '')).toUpperCase();
-  };
+  const getInitials = (name?: string | null) => getSafeInitials(name);
 
   const handleCreateUser = (e: React.FormEvent) => {
     e.preventDefault();
@@ -581,7 +576,7 @@ export const UsersModule: React.FC<SearchSeedProps> = ({ initialSearchQuery, sea
                     </td>
                     <td className="py-3 px-3">
                       <span className="inline-block px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-slate-100 text-slate-700 border border-slate-200">
-                        {user.role.replace('_', ' ')}
+                        {formatRoleLabel(user.role)}
                       </span>
                     </td>
                     <td className="py-3 px-3 text-slate-700 font-medium">
@@ -908,7 +903,7 @@ export const UsersModule: React.FC<SearchSeedProps> = ({ initialSearchQuery, sea
                   <div className="flex items-center gap-2 flex-wrap">
                     <h2 className="text-base font-bold text-[#0F172A]">{inspectingUser.name}</h2>
                     <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-indigo-50 text-[#4F46E5] border border-indigo-200">
-                      {inspectingUser.role.replace('_', ' ')}
+                      {formatRoleLabel(inspectingUser.role)}
                     </span>
                     <span className="font-mono text-xs font-semibold text-slate-600 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
                       {inspectingUser.regId}
@@ -1414,8 +1409,12 @@ export const UsersModule: React.FC<SearchSeedProps> = ({ initialSearchQuery, sea
 
               {/* Tab 4: Queries (for students) */}
               {inspectTab === 'queries' && inspectingUser.role === 'student' && (() => {
+                const inspectNameLower = (inspectingUser.name || '').toLowerCase();
                 const userQueries = queries.filter(
-                  q => q.studentId === inspectingUser.id || q.usn === inspectingUser.regId || (inspectingUser.name && q.studentName.toLowerCase().includes(inspectingUser.name.toLowerCase()))
+                  q =>
+                    q.studentId === inspectingUser.id ||
+                    q.usn === inspectingUser.regId ||
+                    (Boolean(inspectNameLower) && (q.studentName || '').toLowerCase().includes(inspectNameLower))
                 );
                 return userQueries.length === 0 ? (
                   <div className="p-10 text-center text-slate-500 bg-slate-50 rounded-lg border border-slate-200">
@@ -1448,12 +1447,13 @@ export const UsersModule: React.FC<SearchSeedProps> = ({ initialSearchQuery, sea
               {/* Tab 5: Courses (for Faculty/Lab Assistant/HOD) */}
               {inspectTab === 'courses' && (inspectingUser.role === 'faculty' || inspectingUser.role === 'lab_assistant' || inspectingUser.role === 'hod') && (() => {
                 const userAssignedIds = inspectingUser.assignedSubjectIds || (inspectingUser.assignedSubjectId ? [inspectingUser.assignedSubjectId] : []);
+                const inspectNameLower = (inspectingUser.name || '').toLowerCase();
                 const facultyCourses = subjects.filter(
                   s => (userAssignedIds.length > 0 ? userAssignedIds.includes(s.id) : (
                     s.facultyId === inspectingUser.id ||
-                    (s.facultyName && inspectingUser.name && (
-                      s.facultyName.toLowerCase().includes(inspectingUser.name.toLowerCase()) ||
-                      inspectingUser.name.toLowerCase().includes(s.facultyName.toLowerCase())
+                    (typeof s.facultyName === 'string' && s.facultyName && inspectNameLower && (
+                      s.facultyName.toLowerCase().includes(inspectNameLower) ||
+                      inspectNameLower.includes(s.facultyName.toLowerCase())
                     ))
                   ))
                 );
@@ -1461,11 +1461,13 @@ export const UsersModule: React.FC<SearchSeedProps> = ({ initialSearchQuery, sea
                 const userDeptCode = (inspectingUser.departmentCode || '').toUpperCase().trim();
                 const userDeptName = (inspectingUser.department || '').toLowerCase().trim();
                 const deptSubjects = subjects.filter(s => {
-                  if (userDeptCode && s.departmentCode) {
-                    return s.departmentCode.toUpperCase().trim() === userDeptCode;
+                  const subDeptCode = (s.departmentCode || '').toUpperCase().trim();
+                  const subDeptName = (s.department || '').toLowerCase().trim();
+                  if (userDeptCode && subDeptCode) {
+                    return subDeptCode === userDeptCode;
                   }
-                  if (userDeptName && s.department) {
-                    return s.department.toLowerCase().trim() === userDeptName || userDeptName.includes(s.department.toLowerCase().trim());
+                  if (userDeptName && subDeptName) {
+                    return subDeptName === userDeptName || userDeptName.includes(subDeptName);
                   }
                   return false;
                 });
@@ -1629,7 +1631,7 @@ export const UsersModule: React.FC<SearchSeedProps> = ({ initialSearchQuery, sea
                                 Sem {sub.semester}
                               </span>
                             </div>
-                            <p className="text-slate-500 text-[11px]">{sub.credits} Credits • {sub.type.toUpperCase()}</p>
+                            <p className="text-slate-500 text-[11px]">{sub.credits} Credits • {(sub.type || 'theory').toUpperCase()}</p>
                           </div>
                         ))}
                       </div>

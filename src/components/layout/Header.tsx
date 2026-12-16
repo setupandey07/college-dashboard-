@@ -45,6 +45,7 @@ import {
   subscribeStudentLeaveRequests
 } from '../../services/firestore/leaves';
 import { subscribeAllWelfareProposals, subscribeStudentWelfareProposals } from '../../services/firestore/welfare';
+import { formatRoleLabel, getSafeInitials } from '../../lib/userNormalization';
 import { NavTab } from './Sidebar';
 
 export interface GlobalNavigateOptions {
@@ -276,7 +277,7 @@ export const Header: React.FC<HeaderProps> = ({
               id: `out-${o.id}`,
               tab: 'outing',
               category: 'record',
-              title: `${o.destinationCity} (${o.passCode || o.status.toUpperCase()})`,
+              title: `${o.destinationCity || 'Outing'} (${o.passCode || (o.status || 'pending').toUpperCase()})`,
               subtitle: `Outing • ${o.departureDateTime?.slice(0, 10) || ''}`,
               code: o.passCode,
               searchQuery: o.passCode || o.destinationCity,
@@ -380,7 +381,7 @@ export const Header: React.FC<HeaderProps> = ({
               tab: 'leave-approvals',
               category: 'record',
               title: `${l.studentName} (${l.usn}) — ${l.title}`,
-              subtitle: `Leave ${l.leaveCode} • ${l.status.replace('_', ' ')}`,
+              subtitle: `Leave ${l.leaveCode} • ${formatRoleLabel(l.status)}`,
               code: l.leaveCode,
               searchQuery: l.leaveCode || l.usn,
               recordId: l.id
@@ -417,7 +418,7 @@ export const Header: React.FC<HeaderProps> = ({
               tab: 'welfare-approvals',
               category: 'record',
               title: `${p.proposalCode} — ${p.eventTitle}`,
-              subtitle: `${p.clubOrCouncilName} • ${p.venue.replace(/_/g, ' ')}`,
+              subtitle: `${p.clubOrCouncilName || 'Club'} • ${(p.venue || '').replace(/_/g, ' ')}`,
               code: p.proposalCode,
               searchQuery: p.proposalCode || p.eventTitle,
               recordId: p.id
@@ -438,7 +439,7 @@ export const Header: React.FC<HeaderProps> = ({
               tab: 'users',
               category: 'record',
               title: `${u.name}${u.regId ? ` (${u.regId})` : ''}`,
-              subtitle: `Directory • ${u.role.toUpperCase()} • ${u.departmentCode || u.department || ''}`,
+              subtitle: `Directory • ${formatRoleLabel(u.role).toUpperCase()} • ${u.departmentCode || u.department || ''}`,
               code: u.regId,
               searchQuery: u.regId || u.name,
               recordId: u.id
@@ -546,13 +547,7 @@ export const Header: React.FC<HeaderProps> = ({
   const pendingQueriesCount = userVisibleQueries.filter(q => q.status === 'open' || q.status === 'in_progress').length;
   const recentNotifications = announcements.slice(0, 4);
 
-  const getInitials = (name: string) => {
-    const parts = name.replace(/^Dr\.\s*|^Prof\.\s*|^Mr\.\s*/i, '').trim().split(' ');
-    if (parts.length >= 2) {
-      return (parts[0][0] + parts[1][0]).toUpperCase();
-    }
-    return (name[0] + (name[1] || '')).toUpperCase();
-  };
+  const getInitials = (name?: string | null) => getSafeInitials(name);
 
   const getBreadcrumb = () => {
     switch (currentRole) {
@@ -939,7 +934,7 @@ export const Header: React.FC<HeaderProps> = ({
                   <p className="text-[11px] text-[#6F8B7F] truncate">{currentUser.email}</p>
                   <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
                     <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#EAF5EF] text-[#166E52] font-semibold border border-[#CDE5D7] uppercase">
-                      {currentUser.role.replace('_', ' ')}
+                      {formatRoleLabel(currentUser.role)}
                     </span>
                     {isSimulatingRole && (
                       <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#FEF3C7] text-[#92400E] font-bold border border-[#FDE68A] uppercase">

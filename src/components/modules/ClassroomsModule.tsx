@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useAcademicData } from '../../context/AcademicDataContext';
 import { useAuth } from '../../context/AuthContext';
+import { safeYearNumberFromAcademicYear } from '../../lib/userNormalization';
 import { AcademicSection } from '../../services/firestore/sections';
 import { DepartmentInfo } from '../../types';
 import { ClassDetailsModule } from './ClassDetailsModule';
@@ -91,9 +92,7 @@ export const ClassroomsModule: React.FC<ClassroomsModuleProps> = ({ onNavigateTo
         ? currentUser.departmentCode.toUpperCase().trim()
         : '';
       const stuSem = Number(currentUser?.semester) || 0;
-      const stuYear = currentUser?.currentAcademicYear
-        ? Number(currentUser.currentAcademicYear.charAt(0))
-        : (stuSem > 0 ? Math.ceil(stuSem / 2) : 0);
+      const stuYear = safeYearNumberFromAcademicYear(currentUser?.currentAcademicYear, stuSem);
       const stuSec = (currentUser?.section || '').trim();
       const stuSecNorm = normalizeSec(stuSec);
 
@@ -202,8 +201,8 @@ export const ClassroomsModule: React.FC<ClassroomsModuleProps> = ({ onNavigateTo
       // Search query
       if (search.trim()) {
         const query = search.toLowerCase();
-        const matchSec = sec.sectionName.toLowerCase().includes(query);
-        const matchYear = sec.academicYear.toLowerCase().includes(query);
+        const matchSec = (sec.sectionName || '').toLowerCase().includes(query);
+        const matchYear = (sec.academicYear || '').toLowerCase().includes(query);
         const matchDept = (sec.departmentCode || '').toLowerCase().includes(query) || (sec.departmentName || '').toLowerCase().includes(query);
         const matchRoom = (sec.roomNumber || '').toLowerCase().includes(query);
         const matchTeacher = (sec.classTeacherName || '').toLowerCase().includes(query);

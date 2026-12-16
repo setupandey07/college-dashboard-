@@ -26,6 +26,7 @@ import { useAcademicData } from '../../context/AcademicDataContext';
 import { useAuth } from '../../context/AuthContext';
 import { NavTab } from '../layout/Sidebar';
 import { resolveStudentAttendance, computeAttendanceAggregate } from '../../lib/attendanceCalculations';
+import { safeYearNumberFromAcademicYear } from '../../lib/userNormalization';
 import { TimetableDay, DEFAULT_TIMETABLE_SLOTS, normalizeTimetableSlots } from '../../services/firestore';
 import { getSectionAssignedSubjects, synchronizeDepartmentYearSubjects } from '../../lib/subjectSync';
 import {
@@ -81,9 +82,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   const studentSem = Number(currentUser.semester) || 0;
   const studentSec = (currentUser.section || '').trim();
   const normalizedSec = studentSec.replace(/^Section\s+/i, '').trim().toUpperCase();
-  const stuYear = studentSem > 0
-    ? Math.ceil(studentSem / 2)
-    : (currentUser.currentAcademicYear ? Number(currentUser.currentAcademicYear.charAt(0)) : 1);
+  const stuYear = safeYearNumberFromAcademicYear(currentUser.currentAcademicYear, studentSem);
 
   // Filter section details strictly for student's department, year/semester, and section
   const mySection = sections.find(s => {
@@ -153,10 +152,11 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   );
 
   // Filter innovation projects strictly for current real user
-  const myProjects = isRealStudent
+  const studentNameLower = (currentUser.name || '').toLowerCase();
+  const myProjects = isRealStudent && studentNameLower
     ? innovationProjects.filter(
-        p => (p.leadStudent && p.leadStudent.toLowerCase().includes(currentUser.name.toLowerCase())) ||
-             (p.teamMembers && p.teamMembers.some(m => m.toLowerCase().includes(currentUser.name.toLowerCase())))
+        p => (typeof p.leadStudent === 'string' && p.leadStudent.toLowerCase().includes(studentNameLower)) ||
+             (Array.isArray(p.teamMembers) && p.teamMembers.some(m => typeof m === 'string' && m.toLowerCase().includes(studentNameLower)))
       )
     : [];
 
@@ -170,7 +170,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
     if (!isAudienceMatch) return false;
 
     // Cross-department check: If circular is targeted to a specific department, student must belong to it
-    if (a.department && a.department !== 'All' && a.department !== 'All Departments' && a.department.toLowerCase() !== 'all') {
+    if (typeof a.department === 'string' && a.department && a.department !== 'All' && a.department !== 'All Departments' && a.department.toLowerCase() !== 'all') {
       if (!studentDeptCode) return false;
       const circularDept = a.department.trim().toLowerCase();
       const stuCode = studentDeptCode.toLowerCase();
@@ -218,7 +218,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           handledLabGroupIds.add(cell.labGroupId);
 
           const timeDisplay = cell.timeRange
-            ? `${cell.timeRange} (${cell.occupiedPeriods ? cell.occupiedPeriods.map(p => `P${p}`).join(', ') : 'Periods 1–3'})`
+            ? `${cell.timeRange} (${Array.isArray(cell.occupiedPeriods) ? cell.occupiedPeriods.map(p => `P${p}`).join(', ') : 'Periods 1–3'})`
             : `${slot.timeRange} (Lab Practical)`;
 
           todayStudentSlots.push({

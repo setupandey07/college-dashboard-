@@ -53,7 +53,7 @@ import {
   isSubjectOperationAuthorized,
   getAllocatedSubjectsForTeacher,
 } from '../../lib/subjectSecurity';
-
+import { formatRoleLabel, safeYearNumberFromAcademicYear } from '../../lib/userNormalization';
 import { SmartSyllabusUploadModal } from './SmartSyllabusUploadModal';
 import { SyllabusAiImportModal } from './SyllabusAiImportModal';
 
@@ -192,9 +192,9 @@ export const SyllabusModule: React.FC<SyllabusModuleProps> = ({
       const targetName = matchedDept?.name?.toLowerCase() || stuDeptName;
 
       const stuSem = currentUser?.semester ? Number(currentUser.semester) : undefined;
-      const stuYear = currentUser?.currentAcademicYear
-        ? Number(currentUser.currentAcademicYear.charAt(0))
-        : (stuSem ? Math.ceil(stuSem / 2) : undefined);
+      const stuYear = currentUser?.currentAcademicYear || stuSem
+        ? safeYearNumberFromAcademicYear(currentUser?.currentAcademicYear, stuSem)
+        : undefined;
       const stuSec = (currentUser?.section || '').replace(/^Section\s+/i, '').trim().toUpperCase();
 
       return (subjects || []).filter(s => {
@@ -2119,7 +2119,7 @@ const [isAiImportModalOpen, setIsAiImportModalOpen] = useState(false);
                     <option value="">Select Faculty Instructor</option>
                     {facultyUsers.map(f => (
                       <option key={f.id} value={f.id}>
-                        {f.name} ({f.designation || f.role.toUpperCase()})
+                        {f.name} ({f.designation || formatRoleLabel(f.role).toUpperCase()})
                       </option>
                     ))}
                   </select>
